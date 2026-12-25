@@ -1,4 +1,5 @@
 import sys
+import tomllib
 from pathlib import Path
 
 
@@ -26,9 +27,11 @@ def _ensure_gui_admin():
 
 _ensure_gui_admin()
 
+with Path(__file__).resolve().with_name("pyproject.toml").open("rb") as project_file:
+    PROJECT_VERSION = tomllib.load(project_file)["project"]["version"]
 
 config = {
-    "version": "0.1.0",
+    "version": PROJECT_VERSION,
     "gui_title": "ok-hbr",
     "gui_icon": str(Path(__file__).resolve().with_name("oitama.ico")),
     "my_app": ["app_notifications", "HbrApp"],

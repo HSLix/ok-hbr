@@ -34,9 +34,30 @@ uv run python -m ok mcp --config config:config
 
 ## 正式发版
 
-1. 同步修改 pyproject.toml 和 config.py 的版本号，例如 0.1.0。合并到 main，检查测试并试包。
-2. 切到已验证的提交，运行 `git tag -a v0.1.0 -m "ok-hbr v0.1.0"`，再运行 `git push origin v0.1.0`。请按本次版本替换示例标签。标签与项目版本不一致会中止构建。
-3. 标签构建成功后，检查 GitHub Releases 草稿中的附件和校验值，补充更新说明、配置迁移和已知问题。复测草稿附件后再手动发布。
-4. 已发布的标签保留原样。修复问题时递增补丁版本，重新试包和发版。
+### 设置版本
+
+在项目根目录运行 `uv version --short` 查看版本。如果已经是要发布的版本，直接跳到下一步。
+
+用 `uv version 0.1.1` 指定版本，或用 `uv version --bump patch` 递增补丁号。两种方式选一种即可。uv 会同步更新 pyproject.toml 和 uv.lock，GUI 和打包脚本自动读取项目版本。改完后提交到 main 并检查测试结果。
+
+```powershell
+git add pyproject.toml uv.lock
+git commit -m "准备发布 v$(uv version --short)"
+git push origin main
+```
+
+### 推送标签，生成草稿
+
+确认当前提交就是试包通过的版本，且 `git status --short` 没有输出。标签指向当前提交，不包含未提交的改动。
+
+```powershell
+$tag = "v$(uv version --short)"
+git tag -a $tag -m "ok-hbr $tag"
+git push origin $tag
+```
+
+最后一条命令只推送本次标签。若标签已经存在，先核对它指向的提交，不要覆盖。标签与项目版本不一致会中止构建。
+
+在 [Actions](https://github.com/HSLix/ok-hbr/actions/workflows/windows.yml) 查看构建进度。成功后打开 [Releases](https://github.com/HSLix/ok-hbr/releases)，检查草稿附件和校验值，补充更新说明、配置迁移和已知问题。复测附件后点击 Publish release。已发布的标签保留原样，修复问题时递增补丁版本。
 
 当前采用完整包更新，未配置在线增量更新或代码签名。升级前备份 configs。首次分发二进制包前，核对图标授权、[ok-script 条款](https://github.com/ok-oldking/ok-script#许可证)、Qt 界面组件以及随包依赖的许可和声明文件。

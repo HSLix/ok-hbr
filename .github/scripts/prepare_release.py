@@ -3,7 +3,6 @@
 import os
 import shutil
 import sys
-import tomllib
 from pathlib import Path
 
 from PIL import Image
@@ -11,19 +10,19 @@ from pyappify.standalone import parse_app_config
 
 
 def main():
-    version = tomllib.loads(Path("pyproject.toml").read_text("utf-8"))["project"]["version"]
-    tag = f"v{version}"
-    if os.getenv("GITHUB_REF_TYPE") == "tag" and os.environ["GITHUB_REF_NAME"] != tag:
-        raise ValueError(f"Expected tag {tag}")
     sys.path.insert(0, str(Path.cwd()))
     from config import config
+
+    tag = f"v{config['version']}"
+    if os.getenv("GITHUB_REF_TYPE") == "tag" and os.environ["GITHUB_REF_NAME"] != tag:
+        raise ValueError(f"Expected tag {tag}")
 
     settings = Path("pyappify.yml")
     source = settings.read_text("utf-8")
     app = parse_app_config(source)
     icon = Path(app["icon"])
-    if config["version"] != version or Path(config["gui_icon"]) != icon.resolve():
-        raise ValueError("Check version and gui_icon in config.py")
+    if Path(config["gui_icon"]) != icon.resolve():
+        raise ValueError("Check gui_icon in config.py and icon in pyappify.yml")
     if app["profiles"]:
         raise ValueError("Run once in a clean checkout")
     Path("icons").mkdir(exist_ok=True)
