@@ -2,7 +2,9 @@
 
 [返回首页](../README.md) · [开发与发版](development.md)
 
-## 启动 GUI
+## 从源码运行
+
+在 Windows x64 上安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)，下载并解压[项目源码](https://github.com/HSLix/ok-hbr/archive/refs/heads/main.zip)。首次启动需要联网下载依赖。
 
 双击 `start-gui.bat`，或在普通 PowerShell 中运行 `uv run python -m ok gui --config config:config`。未获得管理员权限时会弹出 Windows 权限确认，取消则退出。已是管理员时直接启动。
 

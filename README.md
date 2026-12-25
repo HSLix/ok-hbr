@@ -1,12 +1,21 @@
 # ok-hbr
 
 <p align="center">
-  <img src="oitama.ico" alt="ok-hbr" width="144">
+  <img src="oitama.jpg" alt="ok-hbr" width="144">
 </p>
 
 ok-hbr 是给《炽焰天穹》国服 PC 端写的日常小助手，基于 [ok-script](https://github.com/ok-oldking/ok-script) 开发。
 
-有时候打开游戏，本来只想看一段剧情。领完挂机奖励，清完体力，再翻一遍礼物箱，已经差不多该睡了。希望把这些每天都要点一遍的按钮交给小助手以后，大家还能有点时间，看看今天的 31A 又在闹什么。
+## 下载与安装
+
+**[点击下载最新版本（Windows x64）](https://github.com/HSLix/ok-hbr/releases/latest)**
+
+首个正式版还在准备中。发布后，在页面下方的 Assets 里选一种就好。
+
+- **安装版** · 下载文件名里带 `setup` 的 EXE，双击安装。
+- **便携版** · 下载带版本号的 ZIP，全部解压后双击 `ok-hbr.exe`。别选 GitHub 自动生成的 `Source code`，里面只有源码。
+
+想提前试试的朋友，可以[从源码运行](docs/user-guide.md#从源码运行)。
 
 ## 每天能帮我做些什么？
 
@@ -24,10 +33,8 @@ ok-hbr 是给《炽焰天穹》国服 PC 端写的日常小助手，基于 [ok-s
 
 ## 第一次用
 
-目前还没发布安装包。想先试试的话，准备一台 Windows x64 电脑，装好 [uv](https://docs.astral.sh/uv/getting-started/installation/)，下载并解压[项目源码](https://github.com/HSLix/ok-hbr/archive/refs/heads/main.zip)。
-
 1. 先从 B 站 PC 启动器手动打开游戏，完成更新，进入主页。保持 16:9 画面，不要最小化游戏窗口。
-2. 双击项目目录里的 `start-gui.bat`，首次启动需要联网下载依赖。确认 Windows 管理员权限提示，让助手连接一次游戏，记住游戏路径。
+2. 启动 ok-hbr，确认 Windows 管理员权限提示，让助手连接一次游戏，记住游戏路径。
 3. 在「一次性任务」里先试试「检查活动截止」。看到通知、游戏回到主页后，再按自己的习惯配好日常。
 
 换过游戏安装目录，记得再手动打开游戏连一次。想知道怎么选难度、设置挑战次数，或者断线后会怎样，可以看[使用指南](docs/user-guide.md)。
