@@ -1,0 +1,83 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      OK_DISABLE_PYAPPIFY: '1'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: uv run --locked python -m unittest discover -s tests
+      - name: Prepare Windows package
+        id: prepare
+        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        run: |
+          uv export --locked --no-dev --no-emit-project --no-annotate -o requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          uv run --locked python .github/scripts/prepare_release.py
+      - uses: ok-oldking/pyappify-action@b5cdc88a19d855e43e60810f1d93e1638f991323
+        if: steps.prepare.outcome == 'success'
+        with:
+          version: v2.0.1
+          app_version: ${{ steps.prepare.outputs.tag }}
+          use_git_url: false
+          build_setup: true
+          package_zip: true
+          package_zip_format: zip
+          add_version_name: true
+      - name: Check installer and portable launcher
+        if: steps.prepare.outcome == 'success'
+        run: |
+          $zip = @(Get-ChildItem pyappify_dist -Filter *.zip)
+          $setup = @(Get-ChildItem pyappify_dist -Filter *setup*.exe)
+          if ($zip.Count -ne 1 -or $setup.Count -ne 1) { throw 'Missing or ambiguous release files' }
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip[0].FullName)
+          try {
+            if (!$archive.GetEntry('ok-hbr/ok-hbr.exe')) { throw 'Missing portable EXE' }
+            if (!$archive.GetEntry('ok-hbr/data/apps/ok-hbr/working/oitama.ico')) { throw 'Missing GUI icon' }
+          } finally { $archive.Dispose() }
+          Set-Location pyappify_dist
+          Get-FileHash *.exe,*.zip | ForEach-Object {
+            "$($_.Hash)  $(Split-Path $_.Path -Leaf)"
+          } | Set-Content SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        if: steps.prepare.outcome == 'success'
+        with:
+          name: windows
+          path: |
+            pyappify_dist/*setup*.exe
+            pyappify_dist/*.zip
+            pyappify_dist/SHA256SUMS.txt
+          compression-level: 0
+          retention-days: 7
+
+  draft:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: dist
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes

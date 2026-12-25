@@ -1,0 +1,302 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import psutil
+from ok import HeadlessApp
+
+from network_dialog import UnknownGameError
+
+from title_entry import CloseGameTask, TitleEntryTask
+
+
+class TitleEntryTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 0
+        clock = patch("title_entry.monotonic", lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.app = Mock()
+        launcher = patch("title_entry.open_game")
+        self.launch = launcher.start()
+        self.addCleanup(launcher.stop)
+        self.task = TitleEntryTask(executor=Mock(), app=self.app)
+        self.task.executor.connected.return_value = True
+        dialogs = patch("title_entry.find_login_dialog", return_value=None)
+        self.dialog = dialogs.start()
+        self.addCleanup(dialogs.stop)
+        agreements = patch("login_dialog.find_agreement_dialog", return_value=None)
+        self.agreement = agreements.start()
+        self.addCleanup(agreements.stop)
+        self.task.log_info = Mock()
+        self.task.click = Mock()
+        self.task.sleep = self.advance
+        self.task.ocr = Mock(return_value=[])
+        self.task.has_notice = lambda: True
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    def test_network_dialog_before_home(self):
+        self.task.precise_click = Mock()
+        self.task.reached_home = Mock(return_value=True)
+        lines = [SimpleNamespace(name=s) for s in ("连接不", "到 网络。")]
+        button = SimpleNamespace(x=600, y=530, width=80, height=40)
+        for run in (self.task.run_task, self.task.collect_login_rewards):
+            self.task.ocr.side_effect = [lines, [button]]
+            with self.assertRaisesRegex(RuntimeError, "已点击 OK"):
+                run()
+            self.task.precise_click.assert_called_once_with(640, 550)
+            self.task.precise_click.reset_mock()
+        self.task.reached_home.assert_not_called()
+
+    def test_disconnect_waits_for_title_before_reentering(self):
+        self.task.precise_click = Mock()
+        self.task.ocr.side_effect = iter([
+            [SimpleNamespace(name="连接不到网络")],
+            [SimpleNamespace(x=600, y=530, width=80, height=40)],
+        ] + [[] for _ in range(150)])
+        self.task.has_notice = lambda: self.now == 6
+        self.task.has_now_loading = lambda: self.now < 3 or 7 <= self.now < 9
+        self.task.reached_home = lambda: self.now >= 13
+        self.task.run()
+        self.task.precise_click.assert_called_once_with(640, 550)
+        self.task.click.assert_called_once_with(0.5, 0.5, name="点击标题页", down_time=0.1)
+        self.assertEqual(self.now, 13)
+
+    @patch("title_entry.win32gui")
+    @patch("title_entry.win32process.GetWindowThreadProcessId", return_value=(1, 42))
+    @patch("title_entry.psutil.Process")
+    def test_unknown_error_restarts_and_reinitializes(self, process, get_pid, gui):
+        gui.GetClassName.return_value = "UnityWndClass"
+        self.task.executor.interaction.hwnd = 123
+        game = process.return_value
+        game.name.return_value = "HeavenBurnsRed.exe"
+        self.task.ocr.side_effect = [
+            [SimpleNamespace(name=s) for s in ("发生未知", "错 误。")], [], [], []
+        ]
+        self.task.reached_home = Mock(return_value=True)
+        self.task.precise_click = Mock()
+        self.task.run()
+        self.task.precise_click.assert_not_called()
+        get_pid.assert_called_once_with(123)
+        process.assert_called_once_with(42)
+        gui.PostMessage.assert_called_once_with(123, 16, 0, 0)
+        game.wait.assert_called_once_with(timeout=10)
+        game.terminate.assert_not_called()
+        self.launch.assert_called_once_with(self.task)
+        self.app.start_controller.start_device.assert_not_called()
+        self.app.start_controller._wait_until_device_ready.assert_called_once_with()
+        self.task.reached_home.assert_called_once_with()
+
+    @patch("title_entry.win32gui")
+    @patch("title_entry.win32process.GetWindowThreadProcessId", return_value=(1, 42))
+    @patch("title_entry.psutil.Process")
+    def test_stuck_game_restarts_only_once(self, process, get_pid, gui):
+        gui.GetClassName.return_value = "UnityWndClass"
+        game = process.return_value
+        game.name.return_value = "HeavenBurnsRed.exe"
+        game.wait.side_effect = [psutil.TimeoutExpired(10), 0]
+        self.task.ocr.return_value = [SimpleNamespace(name="未知错误")]
+        with self.assertRaises(UnknownGameError):
+            self.task.run()
+        game.terminate.assert_called_once_with()
+        self.launch.assert_called_once_with(self.task)
+        self.app.start_controller.start_device.assert_not_called()
+        self.app.start_controller._wait_until_device_ready.assert_called_once_with()
+
+    @patch("title_entry.win32gui")
+    @patch("title_entry.win32process.GetWindowThreadProcessId", return_value=(1, 42))
+    @patch("title_entry.psutil.Process")
+    def test_close_game_without_restarting(self, process, get_pid, gui):
+        gui.GetClassName.return_value = "UnityWndClass"
+        process.return_value.name.return_value = "HeavenBurnsRed.exe"
+        self.task.executor.interaction.hwnd = 123
+        task = CloseGameTask(executor=self.task.executor, app=self.app)
+        task.run()
+        gui.PostMessage.assert_called_once_with(123, 16, 0, 0)
+        process.return_value.wait.assert_called_once_with(timeout=10)
+        self.launch.assert_not_called()
+
+    @patch("title_entry.win32gui")
+    def test_restart_rejects_launcher(self, gui):
+        gui.GetClassName.return_value = "Launcher"
+        with self.assertRaisesRegex(RuntimeError, "取消重启"):
+            self.task.restart_game()
+        gui.PostMessage.assert_not_called()
+        self.app.start_controller.start_device.assert_not_called()
+
+    def test_network_dialog_requires_unique_ok(self):
+        self.task.precise_click = Mock()
+        for buttons in ([], [object(), object()]):
+            self.task.ocr.side_effect = [[SimpleNamespace(name="连接不到网络")], buttons]
+            with self.assertRaisesRegex(RuntimeError, "唯一"):
+                self.task.check_network()
+        self.task.precise_click.assert_not_called()
+
+    def test_home_ends_before_title_click(self):
+        self.task.ocr.return_value = [SimpleNamespace(name=s) for s in ("菜单", "任务", "礼物")]
+        self.task.run()
+        self.app.start_controller.start_device.assert_not_called()
+        self.task.click.assert_not_called()
+        self.assertEqual(self.now, 0)
+
+    @patch("title_entry.communicate")
+    def test_cold_start_does_not_use_title_timeout(self, events):
+        self.task.executor.connected.return_value = False
+
+        def start_game():
+            self.advance(45)
+            return True
+
+        self.app.start_controller._wait_until_started_window_stable.side_effect = start_game
+        def reached_home():
+            events.starting_emulator.emit.assert_called_once_with(True, None, 0)
+            return self.task.click.called
+
+        self.task.reached_home = reached_home
+        self.task.run()
+        self.launch.assert_called_once_with(self.task)
+        self.app.start_controller.start_device.assert_not_called()
+        self.app.start_controller._wait_until_device_ready.assert_called_once_with()
+        self.task.click.assert_called_once_with(0.5, 0.5, name="点击标题页", down_time=0.1)
+
+    @patch("title_entry.communicate")
+    def test_failed_start_stops_before_login(self, events):
+        self.app.mock_add_spec(HeadlessApp)
+        self.app.start_controller = Mock()
+        self.task.executor.connected.return_value = False
+        self.app.start_controller._wait_until_device_ready.return_value = False
+        with self.assertRaisesRegex(RuntimeError, "游戏启动或连接失败"):
+            self.task.run()
+        events.starting_emulator.emit.assert_called_once_with(True, None, 0)
+        self.assertEqual(self.task.executor.task_exit_code, 1)
+        self.dialog.assert_not_called()
+        self.task.executor.next_frame.assert_not_called()
+
+    def test_home_during_loading_or_rewards(self):
+        self.task.has_now_loading = lambda: True
+        for run in (self.task.run, self.task.collect_login_rewards):
+            self.now = 0
+            self.task.reached_home = lambda: self.now >= 1
+            run()
+            self.assertEqual(self.now, 1)
+        self.task.click.assert_not_called()
+
+    def test_agreement_stops_initialization_and_rewards(self):
+        self.assertEqual(self.task.name, "初始化")
+        self.agreement.return_value = 42
+        for run in (self.task.run, self.task.collect_login_rewards):
+            with self.assertRaisesRegex(RuntimeError, "必须手动"):
+                run()
+        self.task.executor.next_frame.assert_not_called()
+        self.task.click.assert_not_called()
+
+    @patch("login_dialog.win32gui.PostMessage")
+    @patch("login_dialog.find_login_dialog", return_value=12)
+    @patch("login_dialog.login_position", return_value=(10, 20))
+    def test_agreement_before_login_click(self, position, dialog, post):
+        self.dialog.return_value = 12
+        self.agreement.side_effect = [None, None, 42]
+        with self.assertRaisesRegex(RuntimeError, "必须手动"):
+            self.task.run()
+        post.assert_not_called()
+
+    def test_delayed_long_loading_with_flicker(self):
+        self.task.has_notice = lambda: self.now == 0
+        self.task.has_now_loading = lambda: 280 <= self.now < 400 or 402 <= self.now < 1100
+        self.task.run()
+        self.assertEqual(self.now, 1103 + self.task.REWARD_GAP)
+        self.task.click.assert_called_once_with(0.5, 0.5, name="点击标题页", down_time=0.1)
+
+    def test_already_preparing(self):
+        self.task.is_loading = lambda: True
+        self.task.has_now_loading = lambda: 20 <= self.now < 40
+        self.task.run()
+        self.assertEqual(self.now, 43 + self.task.REWARD_GAP)
+        self.task.click.assert_not_called()
+
+    def test_already_loading_then_timeout(self):
+        self.task.FINISH_TIMEOUT = 5
+        self.task.has_now_loading = lambda: True
+        with self.assertRaisesRegex(TimeoutError, "未结束"):
+            self.task.run()
+        self.task.click.assert_not_called()
+
+    def test_retries_stop_when_configuration_starts(self):
+        clicks = []
+        self.task.click.side_effect = lambda *args, **kwargs: clicks.append(self.now)
+        self.task.is_loading = lambda: 7 <= self.now < 8
+        self.task.has_now_loading = lambda: 14 <= self.now < 15
+        self.task.run()
+        self.assertEqual(clicks, [0, 3, 6])
+
+    def test_loading_takes_priority_when_retry_due(self):
+        self.task.has_now_loading = lambda: 3 <= self.now < 5
+        self.task.run()
+        self.task.click.assert_called_once()
+
+    def test_retries_do_not_extend_timeout(self):
+        self.task.APPEAR_TIMEOUT = 5
+        with self.assertRaisesRegex(TimeoutError, "未出现"):
+            self.task.run()
+        self.assertEqual(self.task.click.call_count, 2)
+        self.assertEqual(self.now, 5)
+
+    def test_split_ocr(self):
+        self.task.ocr.return_value = [SimpleNamespace(name="NOW"), SimpleNamespace(name="Loading...")]
+        self.assertTrue(self.task.has_now_loading())
+
+    @patch("title_entry.click_login")
+    def test_error_title_login_loading(self, login):
+        self.task.has_login_error = Mock(side_effect=[False, True] + [False] * 20)
+        self.task.confirm_login_error = Mock()
+        self.dialog.side_effect = [None, None, None, 42] + [None] * 20
+        self.task.has_now_loading = lambda: 1 <= self.now < 4
+        self.task.run()
+        self.task.confirm_login_error.assert_called_once()
+        self.assertEqual(self.task.click.call_count, 2)
+        login.assert_called_once_with(42, self.task.executor.ocr_lib(), self.task.sleep)
+        self.assertEqual(self.now, 7 + self.task.REWARD_GAP)
+
+    def test_stacked_rewards_with_animation(self):
+        def reward():
+            if self.now < 1 or 3 <= self.now < 11:
+                return "animation"
+            if 1 <= self.now < 2 or 11 <= self.now < 12:
+                return "ready"
+
+        self.task.reward_state = reward
+        self.task.run()
+        self.assertEqual(self.task.click.call_count, 2)
+        for click in self.task.click.call_args_list:
+            self.assertEqual(click.args, (0.5, 0.5))
+            self.assertEqual(click.kwargs["name"], "登录奖励")
+
+    def test_skip_alone_is_not_a_reward(self):
+        self.task.ocr.side_effect = [[], [], [SimpleNamespace(name="SKIP")], []]
+        self.assertIsNone(self.task.reward_state())
+
+    def test_skip_and_title_wait_for_animation(self):
+        self.task.ocr.side_effect = [[], [], [SimpleNamespace(name="SKIP")],
+                                     [SimpleNamespace(name="登录奖励")]]
+        self.assertEqual(self.task.reward_state(), "animation")
+
+    def test_reward_without_continue_prompt(self):
+        self.task.ocr.return_value = [SimpleNamespace(name="日常登录奖励的"),
+                                      SimpleNamespace(name="奖励获取")]
+        self.assertEqual(self.task.reward_state(), "ready")
+
+    def test_repeated_error_stops(self):
+        self.task.has_login_error = lambda: True
+        self.task.confirm_login_error = Mock()
+        with self.assertRaisesRegex(RuntimeError, "再次"):
+            self.task.run()
+        self.task.confirm_login_error.assert_called_once()
+        self.task.click.assert_not_called()
+
+    def test_no_confirm_button(self):
+        self.task.has_login_error = lambda: True
+        with self.assertRaisesRegex(RuntimeError, "确认按钮"):
+            self.task.run()
+        self.task.click.assert_not_called()

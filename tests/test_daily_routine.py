@@ -1,0 +1,78 @@
+import unittest
+from unittest.mock import Mock, patch
+
+from config import config
+from daily_routine import DailyRoutineTask
+from daily_stamina import DailyStaminaTask
+from event_deadline import EventDeadlineTask
+from gift_reward import GiftRewardTask
+from home import NetworkDisconnected
+from idle_reward import IdleRewardTask
+from mission_reward import MissionRewardTask
+from title_entry import CloseGameTask, TitleEntryTask
+
+
+class DailyRoutineTests(unittest.TestCase):
+    def setUp(self):
+        executor = Mock()
+        self.routine = DailyRoutineTask(executor=executor, app=None)
+        self.routine.config = self.routine.default_config.copy()
+        self.routine.log_info = Mock()
+        self.order = [TitleEntryTask, IdleRewardTask, DailyStaminaTask,
+                      MissionRewardTask, GiftRewardTask, EventDeadlineTask, CloseGameTask]
+        self.calls = []
+        self.tasks = {}
+        for cls in self.order:
+            task = cls(executor=executor, app=None)
+            task.config = task.default_config.copy()
+            task.run_task = Mock(side_effect=lambda cls=cls: self.calls.append(cls))
+            self.tasks[cls] = task
+        executor.get_task_by_class.side_effect = self.tasks.get
+
+    def test_routine_supports_scheduling_as_a_one_time_task(self):
+        self.assertTrue(self.routine.support_schedule_task)
+        self.assertIn(["daily_routine", "DailyRoutineTask"], config["onetime_tasks"])
+
+    def test_defaults_match_manual_tasks_in_order(self):
+        for cls in [DailyRoutineTask, *self.order]:
+            self.assertIn([cls.__module__, cls.__name__], config["onetime_tasks"])
+        self.assertEqual(list(self.routine.config), [t.name for t in self.tasks.values()])
+        self.routine.run()
+        self.assertEqual(self.calls, self.order)
+
+    def test_keep_game_open(self):
+        self.routine.config["关闭游戏"] = False
+        self.routine.run()
+        self.assertEqual(self.calls, self.order[:-1])
+
+    def test_switches_and_manual_stamina_settings(self):
+        for key in self.routine.config:
+            self.routine.config[key] = key == "日常体力消耗"
+        stamina = self.tasks[DailyStaminaTask]
+        stamina.config.update({"再次挑战": True, "再次挑战次数": 3, "消耗源": "体力石"})
+        stamina.run_task = DailyStaminaTask.run_task.__get__(stamina)
+        stamina.run_battles = Mock()
+        self.routine.run()
+        stamina.run_battles.assert_called_once_with("体力", 3, "体力石", finish_at_home=True)
+        self.assertEqual(self.calls, [])
+
+    def test_all_disabled(self):
+        self.routine.config = dict.fromkeys(self.routine.config, False)
+        self.routine.run()
+        self.routine.executor.get_task_by_class.assert_not_called()
+
+    def test_error_stops_and_restores_task_info(self):
+        idle = self.tasks[IdleRewardTask]
+        old_info = idle.info
+        idle.run_task.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.routine.run()
+        self.assertIs(idle.info, old_info)
+        self.assertEqual(self.calls, [TitleEntryTask])
+
+    @patch.object(TitleEntryTask, "recover_home")
+    def test_disconnect_recovers_once_and_ends_routine(self, recover):
+        self.tasks[DailyStaminaTask].run_task.side_effect = NetworkDisconnected
+        self.routine.run()
+        recover.assert_called_once()
+        self.assertEqual(self.calls, self.order[:2])

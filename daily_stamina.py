@@ -1,0 +1,706 @@
+"""日常体力消耗和光球 Boss 重复刷取。"""
+
+import re
+
+import numpy as np
+
+from home import HomeTask
+
+
+GROUPS = (
+    ("暴击光球", "复活光球", "驱动光球", "防护光球", "强攻光球"),
+    ("集中光球", "填充光球", "治愈光球", "软化光球", "衰灭光球"),
+    tuple(f"加重光球（{element}）" for element in "冰雷火暗光"),
+    ("硬身光球", "奋勇光球", "高昂光球"),
+)
+ORB_GROUP = {name: i for i, group in enumerate(GROUPS) for name in group}
+LEVELS = [f"等级{i}" for i in range(1, 5)]
+RETRY_SOURCES = ("入场券", "体力石", "备用体力")
+ITEM_X = {"入场券": 301, "体力石": 527, "备用体力": 753, "体力": 979}
+RETRY_LIMIT = 5
+EVENT_PRISM = "当期活动棱镜战（跳过）"
+PRISM = "棱镜战（跳过）"
+GEM_PRISM = "宝石棱镜战（跳过）"
+PRISM_BOSSES = ("深渊重锤", "钻石眼魔", "针嘴鸟")
+GEMS = {
+    "群山重锤": "红宝石", "冰雹马": "蓝宝石", "石柱像T": "黄玉",
+    "坚甲皓珠": "珍珠", "掩面死神O": "缟玛瑙", "阿拉克尼巨蛛A": "亚历山大石",
+}
+GEM_CHOICES = {f"{boss}（{gem}）": boss for boss, gem in GEMS.items()}
+PRISM_LEVELS = [f"等级{i}" for i in range(1, 11)]
+GEM_LEVELS = [f"等级{i}" for i in range(8, 14)]
+SPIDER_LEVELS = [f"等级{i}" for i in range(13, 17)]
+DUNGEON = "废域（跳过）"
+HALLS = ("炎之回廊", "冰之回廊", "雷之回廊", "光之回廊", "暗之回廊", "黄金跳虫巢穴")
+SKIP_TIMEOUT = 5
+
+
+def normalize(text):
+    return re.sub(r"[\s()（）]", "", text).upper()
+
+
+def prism_label(text):
+    text = re.sub(r"^.?幻影.?", "", normalize(text)).replace("：", "").replace(":", "")
+    return re.sub(r"掩面死神[〇Ο0]", "掩面死神O", text)
+
+
+def detail_rows(boxes, height):
+    # 名称中心在对应「详情」上方约 20 像素，忽略列表边缘残缺的行。
+    rows = [(prism_label(b.name), round((b.y + b.height / 2) * 720 / height)) for b in boxes]
+    buttons = [y for name, y in rows if name == "详情" and 205 <= y <= 575]
+    return {name: y for name, top in rows for y in buttons if 10 <= y - top <= 30}
+
+
+def visible_cards(boxes):
+    # 加重光球的属性可能单独成框，按横坐标拼接，同时保留名称的位置。
+    boxes = sorted(boxes, key=lambda box: box.x)
+    cards = {}
+    for i, box in enumerate(boxes):
+        text = normalize(box.name)
+        if text == "加重光球" and i + 1 < len(boxes):
+            text += normalize(boxes[i + 1].name)
+        for name in ORB_GROUP:
+            if normalize(name) == text:
+                cards[name] = box.x + box.width // 2
+    return cards
+
+
+class BattleTask(HomeTask):
+    def tap(self, x, y):
+        self.precise_click(round(self.width * x / 1280), round(self.height * y / 720))
+
+    def read(self, left, top, right, bottom):
+        return self.ocr(x=left / 1280, y=top / 720, to_x=right / 1280,
+                        to_y=bottom / 720, target_height=1080, threshold=0.75)
+
+    def text_at(self, *region):
+        return normalize("".join(b.name for b in sorted(self.read(*region), key=lambda b: b.x)))
+
+    def require(self, condition, message, timeout=10):
+        result = self.wait_for_screen(condition, time_out=timeout, settle_time=0.3)
+        if not result:
+            raise RuntimeError(message)
+        return result
+
+
+class OrbTask(BattleTask):
+    REQUIRE_MAXIMUM = False
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.normal_stamina = None
+        self.default_config.update({"光球种类": "暴击光球", "难度": "等级4"})
+        self.config_type.update({
+            "光球种类": {"options": list(ORB_GROUP)},
+            "难度": {"options": LEVELS},
+        })
+
+    def open_list(self):
+        self.require(self.on_home, "未识别到主页，未操作")
+        self.tap(888, 640)
+        self.require(lambda: "光球BOSS" in self.text_at(962, 495, 1100, 555),
+                     "强化 / 养成菜单中未找到光球 Boss")
+        self.tap(1029, 475)
+        self.require(lambda: "光球技能" in self.text_at(1010, 20, 1265, 83),
+                     "未进入光球 Boss 列表", timeout=20)
+
+    def select_orb(self, orb):
+        index = ORB_GROUP[orb]
+        group = GROUPS[index]
+        self.tap(208 + index * 288, 128)
+        seen = set()
+
+        def read_group():
+            cards = visible_cards(self.read(74, 526, 1205, 582))
+            if cards and cards.keys() <= set(group) and tuple(cards) not in seen:
+                return cards
+
+        # 分类标签切换大类，左右三角只翻动当前分类。
+        for _ in range(len(group)):
+            cards = self.require(read_group, f"无法在光球 Boss 第 {index + 1} 类找到{orb}", 5)
+            if orb in cards:
+                self.precise_click(cards[orb], round(self.height * 400 / 720))
+                return
+            seen.add(tuple(cards))
+            positions = [group.index(name) for name in cards]
+            if group.index(orb) < min(positions):
+                self.tap(40, 360)
+            elif group.index(orb) > max(positions):
+                self.tap(1240, 360)
+            else:
+                break
+        raise RuntimeError(f"未能定位{orb}")
+
+    def read_level(self, orb):
+        match = re.fullmatch(r"等级(\d+)", self.text_at(775, 115, 940, 173))
+        if match and self.text_at(146, 492, 389, 552) == normalize(orb):
+            return int(match[1])
+
+    def select_level(self, orb, target):
+        current = self.require(lambda: self.read_level(orb), f"未能确认{orb}和当前难度")
+        if target > current:
+            raise RuntimeError(f"设定等级{target}高于{orb}当前最高等级{current}")
+        self.require(lambda: self.text_at(1035, 188, 1196, 254) == "CLEAR",
+                     f"{orb}首次打开的等级{current}未检测到 CLEAR，停止任务", 3)
+        while current > target:
+            self.tap(737, 145)  # 单左箭头，双左箭头会直接跳到最低级。
+            expected = current - 1
+            self.require(lambda: self.read_level(orb) == expected,
+                         f"未确认{orb}降至等级{expected}，停止操作", 5)
+            current = expected
+
+    def challenge(self, orb, target, source="体力"):
+        self.require(lambda: self.read_level(orb) == target
+                     and self.text_at(740, 565, 980, 655) == "挑战", "未确认目标关卡的挑战按钮")
+        self.tap(856, 610)
+
+        def dialog():
+            if "选择要使用的道具" in self.text_at(470, 189, 805, 243):
+                return "items"
+            if "熟练度" in self.text_at(400, 285, 890, 340) and self.text_at(699, 513, 901, 589) == "OK":
+                return "notice"
+
+        if self.require(dialog, "挑战后未识别到熟练度提示或道具选择窗口") == "notice":
+            self.tap(803, 549)
+            self.require(lambda: dialog() == "items", "未进入道具选择窗口")
+        return self.confirm_stamina(source)
+
+    def confirm_stamina(self, source="体力"):
+        x = ITEM_X[source]
+        label = "光球BOSS入场券" if source == "入场券" else source
+
+        def item_visible():
+            return self.text_at(x - 95, 382, x + 95, 423) == label
+
+        def selected():
+            return self.text_at(x - 60, 262, x + 63, 309) == "已选择"
+
+        self.require(item_visible, f"未找到{source}")
+        amount = self.text_at(x - 9, 418, x + 61, 457)
+        if not amount.isdecimal():
+            raise RuntimeError(f"无法识别{source}数量，停止挑战")
+        amount = int(amount)
+        self.normal_stamina = amount if source == "体力" else None
+        if amount == 0:
+            if source != "体力":
+                raise RuntimeError(f"{source}不足，停止挑战")
+            self.log_info("普通体力为零，跳过日常体力消耗及全部追加挑战")
+            self.require(lambda: self.text_at(349, 548, 554, 618) == "取消", "未找到道具窗口取消按钮")
+            self.tap(452, 582)
+            return False
+        if not selected():
+            self.tap(x, 350)
+        self.require(lambda: selected() and item_visible()
+                     and self.text_at(720, 548, 921, 618) == "OK", f"未确认已选择{source}")
+        self.tap(824, 584)
+        return True
+
+    def return_home(self, orb, target):
+        def orb_page():
+            if self.read_level(orb) == target:
+                return "detail"
+            if "光球技能" in self.text_at(1010, 20, 1265, 83):
+                return "list"
+            if "光球BOSS" in self.text_at(962, 495, 1100, 555):
+                return "menu"
+            if self.on_home():
+                return "home"
+
+        page = self.require(orb_page, "未识别到光球关卡、列表、养成菜单或主页", 30)
+        if page == "home":
+            return
+        if page == "detail":
+            self.tap(1164, 130)
+            self.require(lambda: "光球技能" in self.text_at(1010, 20, 1265, 83), "未返回光球列表")
+        if page != "menu":
+            self.tap(52, 50)
+            self.require(lambda: "光球BOSS" in self.text_at(962, 495, 1100, 555), "未返回养成菜单")
+        self.tap(52, 50)
+        self.require(self.on_home, "未返回主页")
+
+    def at_maximum(self, dy=0):
+        # 达到上限时右侧双箭头由紫色变灰。取按钮内部，避开边框。
+        frame = self.frame
+        h, w = frame.shape[:2]
+        button = frame[round(h * (494 + dy) / 720):round(h * (531 + dy) / 720),
+                       round(w * 959 / 1280):round(w * 995 / 1280), :3]
+        return 75 < button.mean() < 165 and (np.ptp(button, axis=2) < 15).mean() > 0.85
+
+    def multiplier_dialog(self, source):
+        # 兼容废域与光球的纵向偏移，避开上方掉落道具的数量。
+        label = "光球BOSS入场券" if source == "入场券" else source
+        return (self.text_at(455, 451, 628, 552) == "奖励倍率"
+                and self.text_at(298, 376, 600, 454) == label
+                and self.text_at(708, 578, 898, 659) == "OK")
+
+    def matched_cost(self, source, dy=0):
+        if not self.multiplier_dialog(source) or (self.REQUIRE_MAXIMUM and not self.at_maximum(dy)):
+            return None
+        cost = re.fullmatch(r"消耗数([1-9]\d*)", self.text_at(611, 376, 738, 454))
+        multiplier = self.text_at(660, 450, 773, 552)
+        if cost and multiplier in ("×" + cost[1], "X" + cost[1]):
+            return int(cost[1])
+
+    def confirm_multiplier(self, source="体力", dy=0):
+        self.require(lambda: self.multiplier_dialog(source), f"未识别到{source}奖励倍率窗口")
+        single = source == "体力" and self.normal_stamina == 1
+        if not single:
+            self.tap(977, 512 + dy)
+        cost = self.require(lambda: self.matched_cost(source, dy), "未确认奖励倍率与资源消耗数一致，停止操作", 5)
+        if single and cost != 1:
+            raise RuntimeError("普通体力仅剩 1 点，奖励倍率不是 1 倍，未确认")
+        if source in RETRY_SOURCES and cost > RETRY_LIMIT:
+            raise RuntimeError(f"{source}消耗数 {cost} 超过单次上限 {RETRY_LIMIT}，未确认")
+        self.tap(802, 618)
+        self.log_info(f"已确认奖励倍率 ×{cost}，本次选择消耗 {source} ×{cost}")
+
+    def team_visible(self):
+        return (self.text_at(545, 626, 737, 695) == "出击"
+                and "自动编队" in self.text_at(560, 116, 734, 164))
+
+    def deploy(self):
+        self.require(self.team_visible, "未进入队伍页或未识别到出击按钮", 20)
+        self.tap(640, 660)
+        self.require(lambda: self.text_at(545, 626, 737, 695) != "出击"
+                     and "自动编队" not in self.text_at(560, 116, 734, 164),
+                     "点击出击后仍在队伍页，请检查游戏状态")
+
+    def auto_state(self):
+        # 只读左上角按钮，避开右下角常驻的 AUTO ON/OFF 快捷键说明。
+        text = self.text_at(185, 15, 315, 69).replace("0", "O")
+        if text in ("AUTOON", "AUTOOFF"):
+            return text
+
+    def ensure_auto(self):
+        state = self.require(self.auto_state, "出击后未识别到 AUTO 状态", 60)
+        if state == "AUTOON":
+            return
+
+        def full_visible():
+            return self.text_at(456, 17, 542, 66) == "FULL"
+
+        if not full_visible():
+            self.tap(250, 42)
+            self.require(full_visible, "点击 AUTO OFF 后未找到 FULL 选项")
+        self.tap(494, 42)
+        self.require(lambda: self.auto_state() == "AUTOON", "选择 FULL 后未确认 AUTO ON")
+
+    def advance_battle_result(self):
+        def result_visible():
+            return ("战斗奖励" in self.text_at(40, 10, 220, 72)
+                    and self.text_at(65, 222, 218, 288) == "获取道具")
+
+        self.require(result_visible, "等待战斗奖励页面超时，未点击", 900)
+        self.tap(640, 360)
+
+    def retry_prompt(self):
+        return ("再次挑战吗" in self.text_at(505, 308, 775, 385)
+                and self.text_at(680, 512, 928, 589) == "再次挑战")
+
+    def decline_retry(self):
+        self.require(lambda: self.retry_prompt() and self.text_at(359, 512, 600, 589) == "放弃",
+                     "未找到再次挑战弹窗的放弃按钮，停止操作", 20)
+        self.tap(478, 550)
+        self.require(lambda: "再次挑战吗" not in self.text_at(505, 308, 775, 385)
+                     and self.text_at(359, 512, 600, 589) != "放弃",
+                     "点击放弃后再次挑战弹窗未关闭")
+        self.log_info("已放弃再次挑战")
+
+        # 额外奖励可能延迟出现，通用弹窗处理关闭后会返回新画面。
+        self.wait_until(lambda: self.check_dialogs() is not None, time_out=5, settle_time=0.4)
+
+    def retry_battle(self, source):
+        self.require(self.retry_prompt, "未找到再次挑战弹窗，停止操作", 20)
+        self.tap(802, 550)
+        self.require(lambda: "选择要使用的道具" in self.text_at(470, 189, 805, 243),
+                     "再次挑战未进入道具选择窗口")
+        self.confirm_stamina(source)
+        self.confirm_multiplier(source)
+        # 再次挑战可能沿用当前队伍，直接进入战斗。
+        if self.require(lambda: "team" if self.team_visible() else self.auto_state(),
+                        "再次挑战后未识别到队伍页或战斗画面", 60) == "team":
+            self.deploy()
+        self.ensure_auto()
+        self.advance_battle_result()
+
+    def run_battles(self, first_source, retries, source, *, finish_at_home=False):
+        orb, level = self.config["光球种类"], self.config["难度"]
+        if orb not in ORB_GROUP or level not in LEVELS:
+            raise ValueError("请检查光球种类和难度设置")
+        self.open_list()
+        self.select_orb(orb)
+        target = int(level[-1])
+        self.select_level(orb, target)
+        if not self.challenge(orb, target, first_source):
+            self.return_home(orb, target)
+            return
+        self.confirm_multiplier(first_source)
+        self.deploy()
+        self.ensure_auto()
+        self.advance_battle_result()
+        for number in range(1, retries + 1):
+            self.log_info(f"再次挑战 {number}/{retries}，消耗源为{source}")
+            self.retry_battle(source)
+        self.decline_retry()
+        if finish_at_home:
+            self.return_home(orb, target)
+
+
+class DailyStaminaTask(OrbTask):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.name = "日常体力消耗"
+        self.description = "首次必须使用普通体力，体力为零时跳过整个任务。优先使用最高倍率，倍率与消耗数一致即可确认，无法跳过时结束任务。"
+        self.default_config = {"消耗类型": "光球", **self.default_config}
+        self.default_config.update({
+            "棱镜战种类": PRISM_BOSSES[0], "棱镜战等级": PRISM_LEVELS[-1],
+            "宝石棱镜战种类": next(iter(GEM_CHOICES)), "宝石棱镜战等级": GEM_LEVELS[-1],
+            "巨蛛等级": SPIDER_LEVELS[0],
+        })
+        self.default_config.update({"废域类型": "强化回廊", "回廊种类": HALLS[0]})
+        self.config_description["废域类型"] = "宝珠迷宫自动选择可见的最深楼层段。"
+        self.default_config.update({"再次挑战": False, "再次挑战次数": 1, "消耗源": "体力石"})
+        self.config_description["再次挑战次数"] = "额外挑战的场数，不含首次挑战。每场最多消耗 5 份所选资源。"
+        self.config_description["消耗源"] = "仅用于再次挑战，首次挑战必须使用普通体力。"
+        self.config_type.update({
+            "消耗类型": {"options": ["光球", EVENT_PRISM, DUNGEON, PRISM, GEM_PRISM],
+                         "sub_configs": {"光球": ["光球种类", "难度", "再次挑战"], DUNGEON: ["废域类型"],
+                                         PRISM: ["棱镜战种类", "棱镜战等级"], GEM_PRISM: ["宝石棱镜战种类"]}},
+            "棱镜战种类": {"options": list(PRISM_BOSSES)},
+            "棱镜战等级": {"options": PRISM_LEVELS},
+            "宝石棱镜战种类": {"options": list(GEM_CHOICES), "sub_configs": {
+                label: ["巨蛛等级" if boss == "阿拉克尼巨蛛A" else "宝石棱镜战等级"]
+                for label, boss in GEM_CHOICES.items()}},
+            "宝石棱镜战等级": {"options": GEM_LEVELS},
+            "巨蛛等级": {"options": SPIDER_LEVELS},
+            "废域类型": {"options": ["强化回廊", "宝珠迷宫"], "sub_configs": {"强化回廊": ["回廊种类"]}},
+            "回廊种类": {"options": list(HALLS)},
+            "再次挑战": {"sub_configs": {True: ["再次挑战次数", "消耗源"]}},
+            "再次挑战次数": {"min": 1},
+            "消耗源": {"options": list(RETRY_SOURCES)},
+        })
+
+    def open_dungeon(self, kind):
+        self.require(self.on_home, "未识别到主页")
+        self.tap(888, 640)
+        self.require(lambda: self.text_at(617, 619, 699, 669) == "废域", "未找到废域入口")
+        self.tap(657, 592)
+        self.require(lambda: self.text_at(90, 12, 188, 54) == "废域", "未进入废域")
+
+        def categories():
+            return {normalize(b.name).replace("強", "强"): b for b in self.read(0, 180, 1280, 290)}
+
+        # 上次停留在更右侧的废域时，先向左翻回目标分类。
+        for _ in range(5):
+            cards = self.require(categories, "未识别到废域分类")
+            if kind in cards:
+                box = cards[kind]
+                self.precise_click(box.x + box.width // 2, round(self.height * 330 / 720))
+                return
+            if "强化回廊" in cards:
+                break
+            self.tap(395, 325)
+            self.require(lambda: categories().keys() != cards.keys(), "废域分类未切换", 5)
+        raise RuntimeError(f"未找到{kind}")
+
+    def select_hall(self, target):
+        self.require(lambda: self.text_at(90, 12, 235, 54) == "选择废域", "未进入强化回廊")
+        seen = set()
+
+        def visible():
+            cards = {}
+            for box in self.read(87, 251, 1196, 308):
+                name = normalize(box.name).replace("黃", "黄")
+                if name in HALLS:
+                    cards[name] = box
+            if cards and frozenset(cards) not in seen:
+                return cards
+
+        for _ in HALLS:
+            cards = self.require(visible, f"未找到{target}或回廊列表未切换", 5)
+            if target in cards:
+                box = cards[target]
+                self.precise_click(box.x + box.width // 2, round(self.height * 400 / 720))
+                return
+            seen.add(frozenset(cards))
+            self.tap(52 if HALLS.index(target) < min(map(HALLS.index, cards)) else 1225, 360)
+        raise RuntimeError(f"未找到{target}")
+
+    def select_maze(self):
+        self.require(lambda: self.text_at(97, 10, 250, 55) == "宝珠迷宫", "未进入宝珠迷宫")
+
+        def floors():
+            choices = {}
+            for box in self.read(0, 84, 1280, 710):
+                match = re.fullmatch(r"B(\d+)-B(\d+)", normalize(box.name))
+                if match and int(match[2]) - int(match[1]) == 4:
+                    choices[int(match[2])] = box
+            return choices
+
+        choices = self.require(floors, "未识别到宝珠迷宫楼层")
+        box = choices[max(choices)]
+        self.precise_click(box.x + box.width // 2, box.y + box.height // 2)
+        return normalize(box.name)
+
+    def dungeon_detail(self, target):
+        return (self.text_at(680, 93, 970, 151).replace("黃", "黄") == target
+                and self.text_at(887, 546, 1094, 612) == "跳过")
+
+    def leave_dungeon(self, target):
+        def location():
+            if self.dungeon_detail(target):
+                return "detail"
+            if self.text_at(90, 12, 235, 54) == "选择废域" or self.text_at(97, 10, 250, 55) == "宝珠迷宫":
+                return "list"
+            if self.text_at(90, 12, 188, 54) == "废域":
+                return "category"
+            if self.text_at(617, 619, 699, 669) == "废域":
+                return "menu"
+            if self.on_home():
+                return "home"
+
+        pages = ["detail", "list", "category", "menu", "home"]
+        page = self.require(location, "未识别到废域返回路径", 20)
+        while page != "home":
+            if page == "detail":
+                self.tap(1129, 124)
+            else:
+                self.tap(52, 50)
+            following = pages[pages.index(page) + 1:]
+            page = self.require(lambda: found if (found := location()) in following else None,
+                                "废域返回后未识别到上一级页面")
+
+    def skip_dungeon(self):
+        kind = self.config["废域类型"]
+        if kind not in ("强化回廊", "宝珠迷宫") or (kind == "强化回廊" and self.config["回廊种类"] not in HALLS):
+            raise ValueError("请检查废域类型和回廊种类")
+        self.open_dungeon(kind)
+        if kind == "强化回廊":
+            target = self.config["回廊种类"]
+            self.select_hall(target)
+        else:
+            target = self.select_maze()
+        self.require(lambda: self.dungeon_detail(target), f"未确认{target}跳过按钮")
+        if self.start_skip(990, 580):
+            self.confirm_multiplier("体力", dy=-21)
+            if not self.finish_skip():
+                return
+        self.leave_dungeon(target)
+
+    def start_skip(self, x, y):
+        self.tap(x, y)
+        if not self.wait_for_screen(lambda: "选择要使用的道具" in self.text_at(470, 189, 805, 243),
+                                    time_out=SKIP_TIMEOUT, settle_time=0.3):
+            self.log_info("点击跳过后 5 秒未进入道具选择，判定不可跳过，结束日常体力消耗")
+            return False
+        return self.confirm_stamina("体力")
+
+    def scroll_prism(self, later):
+        # Unity 拖动时读取系统光标。每次移动约两行，保留相邻页重叠。
+        self.drag_vertical(640, 520 if later else 250, 290 if later else 480)
+        self.sleep(0.6)
+
+    def select_prism_row(self, title, choices, target):
+        def visible():
+            if self.text_at(540, 120, 747, 170) == title:
+                rows = detail_rows(self.read(142, 182, 1110, 597), self.height)
+                return {key: rows[key] for key in choices if key in rows}
+
+        seen = set()
+        for _ in choices:
+            rows = self.require(visible, f"未找到{title}的详情列表")
+            if target in rows:
+                self.tap(1015, rows[target])
+                return
+            page = tuple(rows)
+            if page in seen:
+                break
+            seen.add(page)
+            index = choices.index(target)
+            if choices.index(page[0]) < index < choices.index(page[-1]):
+                break
+            self.scroll_prism(index > choices.index(page[-1]))
+        raise RuntimeError(f"未找到{target}的详情")
+
+    def skip_prism(self, mode):
+        title = mode.removesuffix("（跳过）")
+        if mode == GEM_PRISM:
+            bosses = tuple(GEMS)
+            boss = GEM_CHOICES.get(self.config["宝石棱镜战种类"])
+            spider = boss == "阿拉克尼巨蛛A"
+            levels = SPIDER_LEVELS if spider else GEM_LEVELS
+            level = self.config["巨蛛等级" if spider else "宝石棱镜战等级"]
+            region, entry = (830, 459, 950, 503), (888, 430)
+        else:
+            bosses, levels = PRISM_BOSSES, PRISM_LEVELS
+            boss, level = self.config["棱镜战种类"], self.config["棱镜战等级"]
+            region, entry = (695, 504, 803, 550), (748, 475)
+        if boss not in bosses or level not in levels:
+            raise ValueError(f"请检查{title}种类和等级")
+
+        self.require(self.on_home, "未识别到主页")
+        self.tap(888, 640)
+        self.require(lambda: self.text_at(*region) == title, f"未找到{title}入口")
+        self.tap(*entry)
+        self.select_prism_row(title, bosses, boss)
+        target = boss + level
+        self.select_prism_row(title, [boss + item for item in levels], target)
+
+        def detail():
+            return (self.text_at(545, 80, 735, 132) == title
+                    and prism_label(self.text_at(344, 144, 893, 196)) == target)
+
+        self.require(lambda: detail() and self.text_at(822, 542, 1040, 614) == "跳过",
+                     f"未确认{target}的跳过按钮")
+        if self.start_skip(931, 578):
+            self.confirm_multiplier("体力")
+            if not self.finish_skip():
+                return
+        else:
+            self.require(lambda: detail() and self.text_at(245, 541, 445, 614) == "取消",
+                         "未找到棱镜战取消按钮")
+            self.tap(340, 578)
+
+        self.leave_training_prism(title, boss, bosses, region)
+
+    def leave_training_prism(self, title, boss, bosses, region):
+        def location():
+            if self.text_at(540, 120, 747, 170) == title:
+                rows = detail_rows(self.read(142, 182, 1110, 597), self.height)
+                if any(name.startswith(boss + "等级") for name in rows):
+                    return "levels"
+                if rows.keys() & set(bosses):
+                    return "bosses"
+            if self.text_at(*region) == title:
+                return "menu"
+            if self.on_home():
+                return "home"
+
+        pages = ["levels", "bosses", "menu", "home"]
+        close = {"levels": (1155, 134), "bosses": (1155, 134), "menu": (52, 50)}
+        page = self.require(location, "未识别到棱镜战返回路径", 20)
+        while page != "home":
+            self.tap(*close[page])
+            following = pages[pages.index(page) + 1:]
+            page = self.require(lambda: found if (found := location()) in following else None,
+                                "棱镜战返回后未识别到上一级页面")
+
+    def prism_rows(self):
+        boxes = self.read(485, 112, 851, 663)
+        if any("难度" in b.name for b in boxes):
+            return boxes
+
+    def leave_prism(self):
+        self.require(lambda: self.text_at(90, 12, 222, 58) == "棱镜战"
+                     and "挑战棱镜战" not in self.text_at(480, 78, 794, 136)
+                     and self.prism_rows(), "未返回棱镜战列表")
+        self.tap(52, 50)
+        self.require(lambda: "活动任务" in self.text_at(125, 610, 247, 666), "未返回活动页")
+        self.tap(52, 50)
+        page = self.require(lambda: "home" if self.on_home() else "讨伐列表" in self.text_at(1030, 12, 1277, 82),
+                            "未返回活动列表或主页")
+        if page != "home":
+            self.tap(52, 50)
+            self.require(self.on_home, "未返回主页")
+
+    def skip_event_prism(self):
+        self.require(lambda: self.on_home() and self.text_at(644, 572, 727, 606) == "活动",
+                     "未找到主页活动入口")
+        self.tap(724, 630)
+        self.require(lambda: "讨伐列表" in self.text_at(1030, 12, 1277, 82)
+                     and "开放中" in self.text_at(185, 81, 312, 146), "未找到开放中的当期活动")
+        self.tap(250, 345)
+
+        def prism_button():
+            for box in self.read(530, 586, 1250, 685):
+                if normalize(box.name) == "活动棱镜战":
+                    return box
+
+        button = self.require(prism_button, "未找到活动棱镜战入口")
+        self.precise_click(button.x + button.width // 2, button.y + button.height // 2)
+        rows = self.require(lambda: self.text_at(90, 12, 222, 58) == "棱镜战"
+                            and self.prism_rows(), "未识别到棱镜战列表", 20)
+        # CLEAR 位于行标题上方，同行右侧箭头中心比标记中心低约 48 像素。
+        targets = [round((b.y + b.height / 2) * 720 / self.height) + 48
+                   for b in rows if normalize(b.name) == "CLEAR"]
+        y = max((y for y in targets if 120 <= y <= 655), default=None)
+        if y is None:
+            self.log_info("当前列表未找到可见的 CLEAR 关卡，跳过活动棱镜战")
+            self.leave_prism()
+            return
+        self.tap(1178, y)
+        self.require(lambda: "挑战棱镜战" in self.text_at(480, 78, 794, 136)
+                     and self.text_at(822, 542, 1040, 614) == "跳过", "未确认棱镜战跳过按钮")
+        if not self.start_skip(931, 578):
+            self.require(lambda: "挑战棱镜战" in self.text_at(480, 78, 794, 136)
+                         and self.text_at(245, 541, 445, 614) == "取消", "未找到棱镜战取消按钮")
+            self.tap(340, 578)
+            self.leave_prism()
+            return
+        self.confirm_multiplier("体力")
+        if self.finish_skip():
+            self.leave_prism()
+
+    def finish_skip(self):
+        def skip_team():
+            return (self.text_at(545, 626, 737, 695) == "跳过"
+                    and "自动编队" in self.text_at(560, 116, 734, 164))
+
+        self.require(skip_team, "未确认队伍页的跳过按钮", 20)
+        self.tap(640, 660)
+        if not self.wait_for_screen(lambda: not skip_team(), time_out=SKIP_TIMEOUT, settle_time=0.3):
+            self.log_info("点击跳过后 5 秒仍停留在队伍页，判定不可跳过，结束任务")
+            return False
+
+        def reward_visible():
+            return "获得了以下奖励" in self.text_at(498, 47, 785, 103)
+
+        self.require(lambda: reward_visible() and self.text_at(540, 573, 742, 649) == "OK",
+                     "跳过后未识别到奖励确认窗口，请检查游戏状态", 60)
+        if "持有上限" in self.text_at(382, 520, 915, 567):
+            self.log_info("部分奖励达到持有上限，超出部分已被游戏舍弃")
+        self.tap(640, 612)
+        self.require(lambda: not reward_visible(), "奖励确认后弹窗未关闭", 20)
+        self.log_info("已跳过，奖励已确认")
+        return True
+
+    def run_task(self):
+        mode = self.config.get("消耗类型", "光球")
+        if mode == DUNGEON:
+            return self.skip_dungeon()
+        if mode == EVENT_PRISM:
+            return self.skip_event_prism()
+        if mode in (PRISM, GEM_PRISM):
+            return self.skip_prism(mode)
+        if mode != "光球":
+            raise ValueError("请检查消耗类型设置")
+        retries = 0
+        source = None
+        if self.config.get("再次挑战") is True:
+            retries = self.config["再次挑战次数"]
+            source = self.config["消耗源"]
+            if type(retries) is not int or retries < 1 or source not in RETRY_SOURCES:
+                raise ValueError("请检查再次挑战次数和消耗源设置")
+        self.run_battles("体力", retries, source, finish_at_home=True)
+
+
+class RepeatOrbTask(OrbTask):
+    REQUIRE_MAXIMUM = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.name = "重复刷取光球"
+        self.description = "从首场开始只用所选资源，每场最多消耗 5 份，不使用普通体力。"
+        self.default_config.update({"刷取次数": 1, "消耗源": "体力石"})
+        self.config_description["刷取次数"] = "包含首场的总场数，每场使用最高可用奖励倍率。"
+        self.config_type.update({
+            "刷取次数": {"min": 1},
+            "消耗源": {"options": list(RETRY_SOURCES)},
+        })
+
+    def run_task(self):
+        count = self.config["刷取次数"]
+        source = self.config["消耗源"]
+        if type(count) is not int or count < 1 or source not in RETRY_SOURCES:
+            raise ValueError("请检查刷取次数和消耗源设置")
+        self.run_battles(source, count - 1, source)
