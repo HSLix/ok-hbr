@@ -10,12 +10,12 @@ ok-hbr 是给《炽焰天穹》国服 PC 端写的日常小助手，基于 [ok-s
 
 **[点击下载最新版本（Windows x64）](https://github.com/HSLix/ok-hbr/releases/latest)**
 
-首个正式版还在准备中。发布后，在页面下方的 Assets 里选一种就好。
+在页面下方的 Assets 里选一种就好。
 
 - **安装版** · 下载文件名里带 `setup` 的 EXE，双击安装。
 - **便携版** · 下载带版本号的 ZIP，全部解压后双击 `ok-hbr.exe`。别选 GitHub 自动生成的 `Source code`，里面只有源码。
 
-想提前试试的朋友，可以[从源码运行](docs/user-guide.md#从源码运行)。
+也可以[从源码运行](docs/user-guide.md#从源码运行)。
 
 ## 每天能帮我做些什么？
 
