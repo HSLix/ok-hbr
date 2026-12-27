@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 from xml.etree import ElementTree
 
-from app_notifications import EVENT_TITLE, HbrTrayNotifier, event_toast_xml
+from app_notifications import REMINDER_TITLE, HbrTrayNotifier, reminder_toast_xml
 from event_deadline import EventDeadlineTask, event_status
 
 
@@ -38,17 +38,18 @@ class EventDeadlineTests(unittest.TestCase):
             [SimpleNamespace(name="奖章兑换所", x=0)] if y == 82 else [])
         self.task.run()
         message = "炽天使遭遇战演习：当前未开启\n恒星扫荡战：当前未开启\n高分挑战：当前未开启"
-        self.task.notification.assert_called_once_with(message, title=EVENT_TITLE, tray=True)
-        toast = ElementTree.fromstring(event_toast_xml(message))
+        self.task.notification.assert_called_once_with(message, title=REMINDER_TITLE, tray=True)
+        toast = ElementTree.fromstring(reminder_toast_xml(message))
+        self.assertEqual(toast.findtext('./visual/binding/text'), '日常提醒')
         self.assertEqual(toast.get("scenario"), "reminder")
         self.assertEqual(toast.find("actions/action").get("arguments"), "dismiss")
         self.assertEqual([row.text for row in toast.findall(".//subgroup/text")], message.splitlines())
 
-    @patch("app_notifications.show_event_reminder")
-    def test_only_events_use_reminder(self, reminder):
+    @patch("app_notifications.show_daily_reminder")
+    def test_only_daily_reminders_use_custom_toast(self, reminder):
         tray = Mock()
         notifier = HbrTrayNotifier(tray, None, None)
-        notifier.show(EVENT_TITLE, "活动信息")
+        notifier.show(REMINDER_TITLE, "活动信息")
         reminder.assert_called_once_with("活动信息")
         tray.showMessage.assert_not_called()
         notifier.show("其他", "普通通知")
@@ -56,10 +57,11 @@ class EventDeadlineTests(unittest.TestCase):
         reminder.assert_called_once()
 
     @patch("PySide6.QtWidgets.QMessageBox")
-    @patch("app_notifications.show_event_reminder", side_effect=OSError("不可用"))
+    @patch("app_notifications.show_daily_reminder", side_effect=OSError("不可用"))
     def test_nonblocking_fallback(self, reminder, dialog):
         with self.assertLogs("app_notifications", level="WARNING"):
-            HbrTrayNotifier(Mock(), None, None).show(EVENT_TITLE, "完整信息")
+            HbrTrayNotifier(Mock(), None, None).show(REMINDER_TITLE, "完整信息")
+        dialog.return_value.setWindowTitle.assert_called_once_with('日常提醒')
         dialog.return_value.setText.assert_called_once_with("完整信息")
         dialog.return_value.setModal.assert_called_once_with(False)
         dialog.return_value.show.assert_called_once()

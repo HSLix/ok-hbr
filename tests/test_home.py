@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 
@@ -9,6 +9,46 @@ from home import HomeTask
 
 def label(name, x=530, width=220, height=50):
     return SimpleNamespace(name=name, x=x, y=415, width=width, height=height)
+
+
+class MouseTests(unittest.TestCase):
+    def setUp(self):
+        executor = Mock(method=SimpleNamespace(width=1280, height=720))
+        self.task = HomeTask(executor=executor, app=None)
+        self.task.sleep = Mock()
+        self.task.click = Mock()
+        self.task.mouse_down = Mock()
+        self.task.mouse_up = Mock()
+        self.enterContext(patch("home.time.sleep"))
+        gui = self.enterContext(patch("home.win32gui"))
+        gui.ClientToScreen.side_effect = lambda hwnd, point: point
+        self.position = gui.GetCursorPos
+        self.move = self.enterContext(patch("home.win32api.SetCursorPos"))
+        self.pressed = self.enterContext(patch("home.mouse_pressed", return_value=False))
+
+    def test_click_waits_for_motion_and_release(self):
+        target, user = (30, 40), (80, 90)
+        self.position.side_effect = [(0, 0), (1, 1), (2, 2)] + [user] * 6 + [target] * 2
+        self.pressed.side_effect = [False, True, False, False]
+        self.task.precise_click(*target)
+        self.assertEqual(self.task.sleep.call_count, 5)
+        self.assertEqual(self.move.call_args_list, [call(target), call(target), call(user)])
+        self.task.click.assert_called_once_with(*target, down_time=0.12)
+
+    def test_drag_retries_before_mouse_down(self):
+        start, end = (10, 20), (10, 30)
+        self.position.side_effect = [(0, 0)] * 7 + [start, start, end, end]
+        self.assertTrue(self.task.drag_vertical(10, 20, 30))
+        self.task.mouse_down.assert_called_once_with(*start)
+        self.task.mouse_up.assert_called_once()
+        self.assertEqual(self.move.call_args_list, [call(start), call(start), call(end), call((0, 0))])
+
+    def test_interrupted_drag_releases_without_retry(self):
+        start, user = (10, 20), (80, 90)
+        self.position.side_effect = [(0, 0), start, start, user, user]
+        self.assertFalse(self.task.drag_vertical(10, 20, 50))
+        self.task.mouse_up.assert_called_once()
+        self.assertEqual(self.move.call_args_list, [call(start), call((10, 30))])
 
 
 class LimitedDialogTests(unittest.TestCase):

@@ -3,6 +3,8 @@ import numpy as np
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
+from viewport import Viewport
+
 from daily_stamina import DailyStaminaTask, RepeatOrbTask, GROUPS, ORB_GROUP, visible_cards
 from daily_stamina import (PRISM, GEM_PRISM, GEM_CHOICES, PRISM_BOSSES, PRISM_LEVELS,
                            GEM_LEVELS, SPIDER_LEVELS, detail_rows)
@@ -14,7 +16,7 @@ def labels(*names):
 
 class DailyStaminaTests(unittest.TestCase):
     def setUp(self):
-        self.task = DailyStaminaTask(executor=Mock(), app=None)
+        self.task = DailyStaminaTask(executor=Mock(method=Mock(width=1280, height=720)), app=None)
         self.task.ocr = Mock(return_value=[])
         self.task.wait_until = lambda condition, **kwargs: condition()
         self.task.tap = Mock()
@@ -54,7 +56,25 @@ class DailyStaminaTests(unittest.TestCase):
         boxes = [SimpleNamespace(name=name, y=y * 3 - 30, height=60) for name, y in [
             ("详情", 209), ("[幻影]掩面死神Ο：等级11", 297), ("推荐战力", 334),
             ("详情", 317), ("[幻影]掩面死神O：等级12", 405), ("详情", 534)]]
-        self.assertEqual(detail_rows(boxes, 2160), {"掩面死神O等级11": 317})
+        self.assertEqual(detail_rows(boxes, Viewport(3840, 2160)), {"掩面死神O等级11": 317})
+
+    def test_interrupted_prism_scroll_leaves_without_starting(self):
+        task = self.task
+        task.config = task.default_config.copy()
+        task.on_home = Mock(return_value=True)
+        task.text_at.return_value = "宝石棱镜战"
+        task.drag_vertical = Mock(return_value=False)
+        task.sleep = Mock()
+        task.log_info = Mock()
+        task.start_skip = Mock()
+        task.leave_training_prism = Mock()
+        task.read = Mock()
+        with patch("daily_stamina.detail_rows", return_value={"群山重锤": 300}):
+            task.config["宝石棱镜战种类"] = "阿拉克尼巨蛛A（亚历山大石）"
+            task.skip_prism(GEM_PRISM)
+        task.drag_vertical.assert_called_once()
+        task.leave_training_prism.assert_called_once()
+        task.start_skip.assert_not_called()
 
     def test_training_prism_only_skips_verified_target(self):
         task = self.task
@@ -201,7 +221,7 @@ class DailyStaminaTests(unittest.TestCase):
         self.assertEqual(self.task.tap.call_args_list, [call(977, 512), call(802, 618)])
 
     def test_repeat_orb_still_requires_maximum(self):
-        task = RepeatOrbTask(executor=Mock(), app=None)
+        task = RepeatOrbTask(executor=Mock(method=Mock(width=1280, height=720)), app=None)
         task.multiplier_dialog = Mock(return_value=True)
         task.at_maximum = Mock(return_value=False)
         task.text_at = Mock(side_effect=["消耗数3", "×3"])
@@ -268,6 +288,7 @@ class DailyStaminaTests(unittest.TestCase):
         self.task.tap.assert_not_called()
 
     def test_retries_are_extra_and_opt_in(self):
+        self.task.on_home = Mock(return_value=True)
         self.task.return_home = Mock()
         self.task.config = self.task.default_config.copy()
         self.assertIs(self.task.config["再次挑战"], False)
@@ -282,7 +303,7 @@ class DailyStaminaTests(unittest.TestCase):
         self.task.tap.assert_called_once_with(478, 550)
         self.task.tap.reset_mock()
         self.task.text_at.side_effect = ["再次挑战吗？", "再次挑战", "放弃", "", ""]
-        self.task.reward_notice = Mock(side_effect=[None, None, "已获取高昂感质", None,
+        self.task.reward_notice = Mock(side_effect=[None, None, None, "已获取高昂感质", None,
                                                    "已获取玩家Rank经验"] + [None] * 4)
         self.task.executor.method.width = 1280
         self.task.executor.method.height = 720
@@ -290,8 +311,9 @@ class DailyStaminaTests(unittest.TestCase):
         self.task.config.update({"再次挑战": True, "再次挑战次数": 2})
         self.task.run()
         self.assertEqual(self.task.retry_battle.call_args_list, [call("体力石")] * 2)
-        self.task.tap.assert_called_once_with(478, 550)
-        self.assertEqual(self.task.precise_click.call_args_list, [call(640, 360)] * 2)
+        self.assertEqual(self.task.tap.call_args_list,
+                         [call(478, 550), call(640, 360), call(640, 360)])
+        self.task.precise_click.assert_not_called()
         self.assertEqual(self.task.challenge.call_count, 2)
         self.assertEqual(self.task.return_home.call_args_list, [call("暴击光球", 4)] * 2)
 
@@ -352,6 +374,7 @@ class DailyStaminaTests(unittest.TestCase):
                 self.assertEqual(self.task.tap.call_args_list, [call(977, 512), call(802, 618)])
 
     def test_invalid_retry_config_stops_before_first_battle(self):
+        self.task.on_home = Mock(return_value=True)
         self.task.open_list = Mock()
         for count, source in ((0, "体力石"), (1, "体力"), (True, "备用体力")):
             self.task.config = {**self.task.default_config, "再次挑战": True,
@@ -359,6 +382,29 @@ class DailyStaminaTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.task.run()
         self.task.open_list.assert_not_called()
+
+    def test_home_zero_skips_all_daily_modes_before_navigation(self):
+        task = self.task
+        task.log_info = Mock()
+        task.on_home = Mock(return_value=True)
+        task.ocr.side_effect = lambda **kw: labels("0") if kw.get("det") is False else []
+        for mode in task.config_type["消耗类型"]["options"]:
+            with self.subTest(mode=mode):
+                task.config = {**task.default_config, "消耗类型": mode, "再次挑战": True}
+                task.run()
+                task.tap.assert_not_called()
+                task.precise_click.assert_not_called()
+
+    def test_home_nonzero_or_uncertain_continues_to_battle(self):
+        task = self.task
+        task.config = task.default_config.copy()
+        task.on_home = Mock(return_value=True)
+        task.run_battles = Mock()
+        for result in (labels("5"), labels("10"), labels("O"), []):
+            task.ocr.side_effect = lambda **kw: result if kw.get("det") is False else []
+            task.run()
+            task.run_battles.assert_called_once()
+            task.run_battles.reset_mock()
 
     def test_zero_skips_even_with_retries_and_returns_home(self):
         task = self.task
@@ -372,7 +418,8 @@ class DailyStaminaTests(unittest.TestCase):
             call(856, 610), call(452, 582), call(1164, 130), call(52, 50), call(52, 50)])
 
     def test_repeat_uses_same_resource_including_first_battle(self):
-        task = RepeatOrbTask(executor=Mock(), app=None)
+        task = RepeatOrbTask(executor=Mock(method=Mock(width=1280, height=720)), app=None)
+        task.require = Mock()
         self.assertEqual(task.default_config["消耗源"], "体力石")
         self.assertEqual(set(task.config_type["消耗源"]["options"]), {"体力石", "备用体力", "入场券"})
         for source, count in (("体力石", 1), ("备用体力", 2), ("入场券", 3)):
@@ -387,7 +434,7 @@ class DailyStaminaTests(unittest.TestCase):
             task.decline_retry.assert_called_once()
 
     def test_repeat_invalid_settings_stop_before_navigation(self):
-        task = RepeatOrbTask(executor=Mock(), app=None)
+        task = RepeatOrbTask(executor=Mock(method=Mock(width=1280, height=720)), app=None)
         task.open_list = Mock()
         for count, source in ((0, "体力石"), (True, "备用体力"), (1, "体力")):
             task.config = {**task.default_config, "刷取次数": count, "消耗源": source}
@@ -399,6 +446,7 @@ class DailyStaminaTests(unittest.TestCase):
         task = self.task
         task.config = {**task.default_config, "消耗类型": "当期活动棱镜战（跳过）",
                        "再次挑战": True, "消耗源": "备用体力"}
+        task.executor.method.width = 3840
         task.executor.method.height = 2160
         task.on_home = Mock(return_value=True)
         task.log_info = Mock()
@@ -481,6 +529,7 @@ class DailyStaminaTests(unittest.TestCase):
 
     def prepare_dungeon(self):
         task = self.task
+        task.on_home = Mock(return_value=True)
         task.config = {**task.default_config, "消耗类型": "废域（跳过）", "再次挑战": True}
         task.log_info = Mock()
         task.open_dungeon = Mock()

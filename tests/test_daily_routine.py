@@ -14,7 +14,7 @@ from title_entry import CloseGameTask, TitleEntryTask
 
 class DailyRoutineTests(unittest.TestCase):
     def setUp(self):
-        executor = Mock()
+        executor = Mock(method=Mock(width=1280, height=720))
         self.routine = DailyRoutineTask(executor=executor, app=None)
         self.routine.config = self.routine.default_config.copy()
         self.routine.log_info = Mock()
@@ -40,6 +40,24 @@ class DailyRoutineTests(unittest.TestCase):
         self.routine.run()
         self.assertEqual(self.calls, self.order)
 
+    def test_reminder_only_includes_current_gift_check(self):
+        gift = self.tasks[GiftRewardTask]
+        gift.run_task.side_effect = lambda: gift.info_set("礼物最早过期", "还剩7天")
+        events = self.tasks[EventDeadlineTask]
+        events.run_task = EventDeadlineTask.run_task.__get__(events)
+        events.require = Mock()
+        events.tap = Mock()
+        events.read = Mock(return_value=[])
+        events.notification = Mock()
+        self.routine.run()
+        message = events.notification.call_args.args[0]
+        self.assertEqual(message.splitlines()[-1], "礼物最早过期：还剩7天")
+
+        self.routine.config["领取礼物"] = False
+        events.notification.reset_mock()
+        self.routine.run()
+        self.assertEqual(events.notification.call_args.args[0], message.rsplit("\n", 1)[0])
+
     def test_keep_game_open(self):
         self.routine.config["关闭游戏"] = False
         self.routine.run()
@@ -51,6 +69,8 @@ class DailyRoutineTests(unittest.TestCase):
         stamina = self.tasks[DailyStaminaTask]
         stamina.config.update({"再次挑战": True, "再次挑战次数": 3, "消耗源": "体力石"})
         stamina.run_task = DailyStaminaTask.run_task.__get__(stamina)
+        stamina.require = Mock()
+        stamina.ocr = Mock(return_value=[])
         stamina.run_battles = Mock()
         self.routine.run()
         stamina.run_battles.assert_called_once_with("体力", 3, "体力石", finish_at_home=True)

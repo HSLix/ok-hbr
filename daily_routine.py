@@ -2,7 +2,7 @@
 
 from daily_stamina import DailyStaminaTask
 from event_deadline import EventDeadlineTask
-from gift_reward import GiftRewardTask
+from gift_reward import GIFT_EXPIRY, GiftRewardTask
 from home import HomeTask
 from idle_reward import IdleRewardTask
 from mission_reward import MissionRewardTask
@@ -28,6 +28,7 @@ class DailyRoutineTask(HomeTask):
         self.default_config = {name: True for name, _ in self.STEPS}
 
     def run_task(self):
+        self.info.pop(GIFT_EXPIRY, None)
         steps = [(name, cls) for name, cls in self.STEPS if self.config[name]]
         if not steps:
             self.log_info("未开启任何日常任务，跳过执行")

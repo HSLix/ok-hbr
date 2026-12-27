@@ -9,13 +9,14 @@ from xml.sax.saxutils import escape
 from PIL import Image
 from ok import og
 from ok.notification import TraySystemNotifier
+from game_window import game_windows
 
 
 APP_ID = "ok-hbr.Desktop"
-EVENT_TITLE = "活动截止提醒"
+REMINDER_TITLE = "日常提醒"
 
 
-def event_toast_xml(message):
+def reminder_toast_xml(message):
     # 普通正文共享行数限制。每项使用独立的自适应文本区，长行可换行。
     rows = "".join(
         f'<group><subgroup><text hint-wrap="true">{escape(line)}</text></subgroup></group>'
@@ -23,13 +24,13 @@ def event_toast_xml(message):
     )
     return (
         '<toast scenario="reminder"><visual><binding template="ToastGeneric">'
-        f'<text>{EVENT_TITLE}</text>{rows}</binding></visual>'
+        f'<text>{REMINDER_TITLE}</text>{rows}</binding></visual>'
         '<actions><action activationType="system" arguments="dismiss" content="已查看"/></actions>'
         '</toast>'
     )
 
 
-def show_event_reminder(message):
+def show_daily_reminder(message):
     from winrt.windows.data.xml.dom import XmlDocument
     from winrt.windows.ui.notifications import NotificationSetting, ToastNotification, ToastNotificationManager
 
@@ -38,7 +39,7 @@ def show_event_reminder(message):
     if setting != NotificationSetting.ENABLED:
         raise RuntimeError(setting.name)
     document = XmlDocument()
-    document.load_xml(event_toast_xml(message))
+    document.load_xml(reminder_toast_xml(message))
     notifier.show(ToastNotification(document))
 
 
@@ -57,12 +58,12 @@ def register_identity(name, icon):
 
 class HbrTrayNotifier(TraySystemNotifier):
     def show(self, title, message, error=False):
-        if title != EVENT_TITLE:
+        if title != REMINDER_TITLE:
             return super().show(title or self.tray.toolTip(), message, error)
         try:
-            show_event_reminder(message)
+            show_daily_reminder(message)
         except (ImportError, OSError, RuntimeError, ValueError) as exc:
-            logging.getLogger(__name__).warning("Windows 活动提醒不可用，改用窗口提醒：%s", exc)
+            logging.getLogger(__name__).warning("Windows 日常提醒不可用，改用窗口提醒：%s", exc)
             from PySide6.QtCore import Qt
             from PySide6.QtWidgets import QMessageBox
 
@@ -80,6 +81,8 @@ class HbrTrayNotifier(TraySystemNotifier):
 
 class HbrApp:
     def __init__(self, exit_event):
+        if exit_event is not None:
+            exit_event.bind_stop(game_windows)
         self.name = og.config["gui_title"]
         try:
             register_identity(self.name, Path(og.config["gui_icon"]))

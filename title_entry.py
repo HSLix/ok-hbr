@@ -9,6 +9,7 @@ from ok import HeadlessApp
 from ok.core.events import communicate
 
 from home import HomeTask
+from game_window import game_windows
 from pc_launcher import open_game
 from login_dialog import check_agreement, click_login, find_login_dialog
 
@@ -31,6 +32,7 @@ def close_game(task, action):
     game = psutil.Process(pid)
     if game.name().lower() != "heavenburnsred.exe":
         raise RuntimeError(f"当前窗口不属于炽焰天穹，取消{action}")
+    game_windows.restore(hwnd)
     win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
     try:
         game.wait(timeout=10)
@@ -53,6 +55,7 @@ class CloseGameTask(HomeTask):
 
 class TitleEntryTask(HomeTask):
     TITLE_RETRY_INTERVAL = 3
+    TITLE_TIMEOUT = 120
     APPEAR_TIMEOUT = 300
     FINISH_TIMEOUT = 900
     CLEAR_SECONDS = 3
@@ -72,26 +75,26 @@ class TitleEntryTask(HomeTask):
 
     def has_notice(self):
         # 当前客户端的提示在左下角，横向覆盖两侧以兼容右侧布局。
-        return bool(self.ocr(
+        return bool(self.ui_ocr(
             y=0.83, to_y=0.92, match=HEALTH_NOTICE,
             target_height=1080, threshold=0.8,
         ))
 
     def is_loading(self):
-        return bool(self.ocr(y=0.71, to_y=0.81, match=LOADING, target_height=1080))
+        return bool(self.ui_ocr(y=0.71, to_y=0.81, match=LOADING, target_height=1080))
 
     def has_now_loading(self):
-        boxes = self.ocr(x=0.65, y=0.8, target_height=1080, threshold=0.55)
+        boxes = self.ui_ocr(x=0.65, y=0.8, target_height=1080, threshold=0.55)
         # 英文字样可能被拆成多个 OCR 框，动画中的省略号不参与匹配。
         text = re.sub(r"[^a-zA-Z0-9]", "", "".join(box.name for box in boxes))
         return bool(NOW_LOADING.search(text))
 
     def has_login_error(self):
-        return bool(self.ocr(x=0.22, y=0.37, to_x=0.78, to_y=0.58,
+        return bool(self.ui_ocr(x=0.22, y=0.37, to_x=0.78, to_y=0.58,
                              match=LOGIN_ERROR, target_height=1080))
 
     def confirm_login_error(self):
-        buttons = self.ocr(x=0.37, y=0.69, to_x=0.63, to_y=0.84,
+        buttons = self.ui_ocr(x=0.37, y=0.69, to_x=0.63, to_y=0.84,
                            match=CONFIRM, target_height=1080)
         if not buttons:
             raise RuntimeError("请求 ID 异常弹窗缺少确认按钮，停止操作")
@@ -99,17 +102,17 @@ class TitleEntryTask(HomeTask):
 
     def reward_state(self):
         # “点击画面继续”会闪烁。只在奖励获取文字出现后点击。
-        boxes = self.ocr(x=0.12, y=0.55, to_x=0.88, to_y=0.655,
+        boxes = self.ui_ocr(x=0.12, y=0.55, to_x=0.88, to_y=0.655,
                          target_height=1080, threshold=0.75)
         text = "".join("".join(box.name for box in boxes).split())
         if "登录" in text and "奖励获取" in text:
             return "ready"
-        if self.ocr(x=0.28, y=0.895, to_x=0.72, to_y=0.98,
+        if self.ui_ocr(x=0.28, y=0.895, to_x=0.72, to_y=0.98,
                     match=REWARD_RESET, target_height=1080):
             return "ready" if "奖励获取" in text else "animation"
         # 剧情也有 SKIP，只有同时识别到奖励标题才作为备用依据。
-        if self.ocr(x=0.86, y=0.022, to_x=0.99, to_y=0.11, match=SKIP, target_height=1080):
-            if self.ocr(x=0.3, y=0.04, to_x=0.7, to_y=0.4, match=REWARD_TITLE, target_height=1080):
+        if self.ui_ocr(x=0.86, y=0.022, to_x=0.99, to_y=0.11, match=SKIP, target_height=1080):
+            if self.ui_ocr(x=0.3, y=0.04, to_x=0.7, to_y=0.4, match=REWARD_TITLE, target_height=1080):
                 return "ready" if "奖励获取" in text else "animation"
         return None
 
@@ -186,7 +189,7 @@ class TitleEntryTask(HomeTask):
 
         phase = "title"
         next_title_click = 0
-        deadline = monotonic() + 30
+        deadline = monotonic() + self.TITLE_TIMEOUT
         recovered = logged_in = False
         clear_since = None
         while monotonic() < deadline:
@@ -213,7 +216,7 @@ class TitleEntryTask(HomeTask):
                 recovered = True
                 phase = "title"
                 next_title_click = 0
-                deadline = monotonic() + 30
+                deadline = monotonic() + self.TITLE_TIMEOUT
                 continue
             if self.has_now_loading():
                 if phase != "loading":
@@ -244,7 +247,7 @@ class TitleEntryTask(HomeTask):
                         phase = "retry_title"
             self.sleep(0.5)
         if phase == "title":
-            raise TimeoutError("30 秒内未识别到标题页或加载画面")
+            raise TimeoutError(f"{self.TITLE_TIMEOUT} 秒内未识别到标题页或加载画面")
         if phase in ("retry_title", "preparing"):
             raise TimeoutError(f"{self.APPEAR_TIMEOUT} 秒内未出现 Now Loading，请检查游戏状态和点击权限")
         raise TimeoutError(f"Now Loading 在 {self.FINISH_TIMEOUT} 秒内未结束")

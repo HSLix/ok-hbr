@@ -36,6 +36,7 @@ class GiftTests(unittest.TestCase):
             self.task.precise_click.assert_called_once_with(640, 608)
             self.frame[140:190] = 0
             self.frame[530:580, 1212:1220] = (152, 164, 168)
+            return True
 
         self.task.drag_vertical.side_effect = drag
         self.task.run()
@@ -49,6 +50,13 @@ class GiftTests(unittest.TestCase):
         self.task.drag_vertical.assert_not_called()
         self.assertEqual(self.task.tap.call_args_list, [call(290, 645), call(52, 50)])
         self.task.info_set.assert_called_once_with("礼物最早过期", "还剩7天")
+
+    def test_interrupted_scroll_skips_expiry(self):
+        self.frame[140:190, 1212:1220] = 160
+        self.task.drag_vertical.return_value = False
+        self.task.check_expiry()
+        self.task.drag_vertical.assert_called_once()
+        self.task.read.assert_not_called()
 
     def test_scroll_failed(self):
         self.frame[140:190, 1212:1220] = 160

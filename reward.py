@@ -2,12 +2,13 @@ import re
 
 import numpy as np
 
+from viewport import Viewport
+
 from home import HomeTask
 
 
 def region(frame, left, top, right, bottom):
-    h, w = frame.shape[:2]
-    return frame[round(top*h/720):round(bottom*h/720), round(left*w/1280):round(right*w/1280), :3]
+    return Viewport.from_frame(frame).crop(frame, left, top, right, bottom)
 
 
 def highlighted(frame, x, y):
@@ -16,13 +17,6 @@ def highlighted(frame, x, y):
 
 
 class RewardTask(HomeTask):
-    def tap(self, x, y):
-        self.precise_click(round(self.width*x/1280), round(self.height*y/720))
-
-    def read(self, left, top, right, bottom):
-        return self.ocr(x=left/1280, y=top/720, to_x=right/1280, to_y=bottom/720,
-                        target_height=1080, threshold=0.75)
-
     def text_at(self, *area):
         return "".join("".join(b.name for b in self.read(*area)).split())
 

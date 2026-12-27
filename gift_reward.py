@@ -4,16 +4,20 @@ import re
 
 import numpy as np
 
+from viewport import Viewport
+
 from reward import RewardTask, highlighted, region
+
+GIFT_EXPIRY = "礼物最早过期"
 
 
 def scrollbar(frame):
     # 1280×720 下滑块宽约 8 像素，轨道从 y=140 到 580。
-    h = frame.shape[0]
+    scale = Viewport.from_frame(frame).scale
     strip = region(frame, 1214, 137, 1218, 584)
     rows = np.flatnonzero(strip.mean(axis=(1, 2)) > 115)
-    if len(rows) >= 4*h/720:
-        return 137 + rows[0]*720/h, 137 + rows[-1]*720/h
+    if len(rows) >= 4 * scale:
+        return 137 + rows[0] / scale, 137 + rows[-1] / scale
 
 
 def bottom_time(boxes):
@@ -48,7 +52,9 @@ class GiftRewardTask(RewardTask):
         for _ in range(2):
             if not thumb or thumb[1] >= 575:
                 break
-            self.drag_vertical(1216, sum(thumb)/2, 590)
+            if not self.drag_vertical(1216, sum(thumb)/2, 590):
+                self.log_info("鼠标已移动，跳过礼物过期时间检查")
+                return
             self.sleep(0.6)
             self.require(self.gift_page, "滚动后未识别到礼物箱", timeout=6)
             thumb = self.require(lambda: scrollbar(self.frame), "滚动后未找到礼物箱滑块", timeout=4)
@@ -58,8 +64,8 @@ class GiftRewardTask(RewardTask):
         if not remaining:
             message = self.text_at(260, 245, 1020, 465)
             remaining = "无剩余礼物" if re.search(r"(没有|暂无|无可).*礼物|礼物箱为空", message) else "未识别到剩余时间"
-        self.info_set("礼物最早过期", remaining)
-        self.log_info(f"礼物最早过期：{remaining}")
+        self.info_set(GIFT_EXPIRY, remaining)
+        self.log_info(f"{GIFT_EXPIRY}：{remaining}")
 
     def run_task(self):
         self.require(self.on_home, "未识别到主页，未操作")

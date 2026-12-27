@@ -7,15 +7,16 @@ from statistics import median
 import cv2
 import numpy as np
 
+from viewport import Viewport
+
 from home import HomeTask
 
 
 def hourglass_fill(frame):
     """返回粉色液面的相对高度。图标不匹配时返回 None。"""
-    h, w = frame.shape[:2]
+    vp = Viewport.from_frame(frame)
     # 按游戏画面比例定位，统一到 184×184 的沙漏圆盘。
-    icon = frame[round(h * 546 / 2160):round(h * 730 / 2160),
-                 round(w * 202 / 3840):round(w * 386 / 3840), :3]
+    icon = vp.crop(frame, 202 / 3, 546 / 3, 386 / 3, 730 / 3)
     if not icon.size:
         return None
     icon = cv2.resize(icon, (184, 184))
@@ -54,6 +55,9 @@ class IdleRewardTask(HomeTask):
             frame = self.executor.next_frame(time_out=1)
             if frame is not None:
                 frame = self.check_dialogs(frame)
+                # 检查弹窗时可能刚刚调整了窗口，丢弃调整前的采样。
+                if not Viewport.from_frame(frame).supported:
+                    continue
                 level = hourglass_fill(frame)
                 if level is not None:
                     levels.append(level)
@@ -62,14 +66,14 @@ class IdleRewardTask(HomeTask):
         return median(levels)
 
     def end_button(self):
-        if self.ocr(x=0.18, y=0.075, to_x=0.8, to_y=0.212, match="胜利数", target_height=1080):
-            return self.ocr(x=0.36, y=0.8, to_x=0.64, to_y=0.94,
+        if self.ui_ocr(x=0.18, y=0.075, to_x=0.8, to_y=0.212, match="胜利数", target_height=1080):
+            return self.ui_ocr(x=0.36, y=0.8, to_x=0.64, to_y=0.94,
                             match="修炼结束", target_height=1080)
 
     def restart_button(self):
-        if self.ocr(x=0.22, y=0.34, to_x=0.78, to_y=0.6,
+        if self.ui_ocr(x=0.22, y=0.34, to_x=0.78, to_y=0.6,
                     match=re.compile("相同设定.*自动刷图"), target_height=1080):
-            return self.ocr(x=0.51, y=0.7, to_x=0.75, to_y=0.84, match="OK", target_height=1080)
+            return self.ui_ocr(x=0.51, y=0.7, to_x=0.75, to_y=0.84, match="OK", target_height=1080)
 
     def click_button(self, buttons):
         if not buttons or len(buttons) != 1:
@@ -88,7 +92,7 @@ class IdleRewardTask(HomeTask):
             if buttons:
                 self.click_button(buttons)
                 return
-            if self.ocr(x=0.01, y=0.012, to_x=0.25, to_y=0.11,
+            if self.ui_ocr(x=0.01, y=0.012, to_x=0.25, to_y=0.11,
                         match="战斗奖励", target_height=1080):
                 self.click(0.5, 0.5, name="继续战斗奖励", down_time=0.1)
                 self.sleep(1.1)
@@ -102,7 +106,7 @@ class IdleRewardTask(HomeTask):
         if self.read_fill() < self.MIN_FILL:
             self.log_info("沙漏未达五成，保持当前挂机")
             return
-        self.precise_click(round(self.width * 294 / 3840), round(self.height * 638 / 2160))
+        self.tap(294 / 3, 638 / 3)
         self.click_button(self.wait_for_screen(self.end_button, time_out=10, settle_time=0.3))
         self.finish_results()
         if not self.wait_for_screen(self.on_home, time_out=15, settle_time=0.5) or self.read_fill() >= self.MIN_FILL:

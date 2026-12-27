@@ -20,7 +20,7 @@ class TitleEntryTests(unittest.TestCase):
         launcher = patch("title_entry.open_game")
         self.launch = launcher.start()
         self.addCleanup(launcher.stop)
-        self.task = TitleEntryTask(executor=Mock(), app=self.app)
+        self.task = TitleEntryTask(executor=Mock(method=Mock(width=1280, height=720)), app=self.app)
         self.task.executor.connected.return_value = True
         dialogs = patch("title_entry.find_login_dialog", return_value=None)
         self.dialog = dialogs.start()
@@ -208,6 +208,12 @@ class TitleEntryTests(unittest.TestCase):
         self.task.run()
         self.assertEqual(self.now, 1103 + self.task.REWARD_GAP)
         self.task.click.assert_called_once_with(0.5, 0.5, name="点击标题页", down_time=0.1)
+
+    def test_initial_recognition_timeout(self):
+        self.task.has_notice = lambda: False
+        with self.assertRaisesRegex(TimeoutError, "120 秒内未识别到标题页或加载画面"):
+            self.task.run()
+        self.assertEqual(self.now, 120)
 
     def test_already_preparing(self):
         self.task.is_loading = lambda: True

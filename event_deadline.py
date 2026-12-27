@@ -3,8 +3,9 @@
 import re
 from datetime import datetime
 
-from app_notifications import EVENT_TITLE
+from app_notifications import REMINDER_TITLE
 from daily_stamina import BattleTask, normalize
+from gift_reward import GIFT_EXPIRY
 
 
 # 1280 × 720 下各卡片右侧信息区的上边界，按通知顺序排列。
@@ -56,8 +57,10 @@ class EventDeadlineTask(BattleTask):
             status = event_status("".join(box.name for box in boxes))
             self.info_set(name, status)
             lines.append(f"{name}：{status}")
+        if remaining := self.info.get(GIFT_EXPIRY):
+            lines.append(f"{GIFT_EXPIRY}：{remaining}")
         summary = "\n".join(lines)
         self.log_info(summary)
-        self.notification(summary, title=EVENT_TITLE, tray=True)
+        self.notification(summary, title=REMINDER_TITLE, tray=True)
         self.tap(52, 50)
         self.require(self.on_home, "检查活动截止后未返回主页")

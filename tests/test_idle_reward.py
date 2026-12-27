@@ -19,7 +19,7 @@ def home_frame(fill):
 
 class IdleRewardTests(unittest.TestCase):
     def setUp(self):
-        self.task = IdleRewardTask(executor=Mock(), app=None)
+        self.task = IdleRewardTask(executor=Mock(method=Mock(width=1280, height=720)), app=None)
         self.task.ocr = Mock(return_value=[])
         self.task.sleep = Mock()
         self.task.log_info = Mock()
@@ -33,6 +33,12 @@ class IdleRewardTests(unittest.TestCase):
 
     def test_missing_icon(self):
         self.assertIsNone(hourglass_fill(np.zeros((720, 1280, 3), dtype=np.uint8)))
+
+    def test_centered_hourglass_on_16_10(self):
+        for fill in (0.35, 0.65):
+            frame = home_frame(fill)
+            taller = np.pad(frame, ((60, 60), (0, 0), (0, 0)))
+            self.assertEqual(hourglass_fill(taller), hourglass_fill(frame))
 
     def test_wave_and_missing_frame(self):
         self.task.executor.next_frame.side_effect = [
