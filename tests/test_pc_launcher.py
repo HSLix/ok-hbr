@@ -7,7 +7,7 @@ import numpy as np
 import win32con
 import win32gui
 
-from pc_launcher import launcher_path, open_game, start_position
+from pc_launcher import launcher_button, launcher_path, open_game
 
 
 class LauncherTests(unittest.TestCase):
@@ -20,6 +20,9 @@ class LauncherTests(unittest.TestCase):
         self.game = root / "HeavenBurnsRed Game" / self.path.name
         self.game.parent.mkdir()
         self.game.touch()
+        processes = patch("pc_launcher.psutil.process_iter", return_value=[Mock(info={"exe": str(self.game)})])
+        processes.start()
+        self.addCleanup(processes.stop)
         self.task = Mock()
         manager = self.task.executor.device_manager
         manager.get_preferred_device.return_value = {"full_path": str(self.game)}
@@ -67,19 +70,63 @@ class LauncherTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             launcher_path(self.path)
 
-    def test_update_stops_before_click(self):
-        self.engine.ocr.return_value = [[(self.points, ("开始更新", 0.97))]]
+    def test_update_once_then_start(self):
+        update = [[(self.points, ("开始 更新", 0.97))]]
+        self.engine.ocr.side_effect = [update, update, [[]], [[(self.points, ("打开游戏", 0.97))]]]
+        with patch("pc_launcher.find_launcher", return_value=7), patch(
+                "pc_launcher.monotonic", side_effect=[0, 1, 2, 3, 90, 120, 121]), patch(
+                "pc_launcher.psutil.process_iter", return_value=[Mock(info={"exe": str(self.game)})]):
+            open_game(self.task)
+        self.assertEqual(self.win32gui.PostMessage.call_count, 6)
+        self.assertEqual(self.engine.ocr.call_count, 4)
+
+    def test_early_open_during_unpack_retries_after_timeout(self):
+        self.engine.ocr.side_effect = [[[(self.points, ("开始更新", 0.97))]],
+                                       [[(self.points, ("打开游戏", 0.97))]], [[(self.points, ("打开游戏", 0.97))]]]
+        with patch("pc_launcher.find_launcher", return_value=7), patch(
+                "pc_launcher.monotonic", side_effect=[0, 1, 2, 13, 13, 14, 23, 23]), patch(
+                "pc_launcher.psutil.process_iter", return_value=[]):
+            open_game(self.task)
+        self.assertEqual(self.win32gui.PostMessage.call_count, 9)
+
+    def test_retry_capture_timeout(self):
+        session = self.load_native.return_value.WGCSession.return_value
+        session.wait.side_effect = [RuntimeError("GPU readback timed out after 250 ms"), session.wait.return_value]
         with patch("pc_launcher.find_launcher", return_value=7):
-            with self.assertRaisesRegex(RuntimeError, "开始更新"):
+            open_game(self.task)
+        self.assertEqual(session.close.call_count, 2)
+        self.assertEqual(self.win32gui.PostMessage.call_count, 3)
+
+    def test_reopen_while_launcher_checks_files(self):
+        self.engine.ocr.return_value = [[(self.points, ("打开游戏", 0.97))]]
+        with patch("pc_launcher.find_launcher", return_value=7), patch(
+                "pc_launcher.monotonic", side_effect=[0, 1, 1, 2, 11, 11]), patch(
+                "pc_launcher.psutil.process_iter", return_value=[]):
+            open_game(self.task)
+        self.assertEqual(self.win32gui.PostMessage.call_count, 6)
+
+    def test_update_timeout(self):
+        self.engine.ocr.return_value = [[(self.points, ("开始更新", 0.97))]]
+        with patch("pc_launcher.find_launcher", return_value=7), patch(
+                "pc_launcher.monotonic", side_effect=[0, 1, 2, 1802]):
+            with self.assertRaisesRegex(TimeoutError, "更新完成超时"):
+                open_game(self.task)
+        self.assertEqual(self.win32gui.PostMessage.call_count, 3)
+
+    def test_install_stops_before_click(self):
+        self.engine.ocr.return_value = [[(self.points, ("立即安装", 0.97))]]
+        with patch("pc_launcher.find_launcher", return_value=7):
+            with self.assertRaisesRegex(RuntimeError, "立即安装"):
                 open_game(self.task)
         self.win32gui.PostMessage.assert_not_called()
 
     def test_ambiguous_or_weak_button(self):
         alternate = (self.points, ("打开游戏", 0.99))
         for boxes in ([self.button, self.button], [self.button, alternate],
+                      [self.button, (self.points, ("开始更新", 0.99))], [(self.points, ("开始更新", 0.6))],
                       [(self.points, ("开始游戏", 0.6))], [(self.points, ("打开游戏", 0.6))], []):
             self.engine.ocr.return_value = [boxes]
-            self.assertIsNone(start_position(7, self.engine))
+            self.assertIsNone(launcher_button(7, self.engine))
 
     def test_running_game_skips_launcher(self):
         self.win32gui.FindWindow.return_value = 17

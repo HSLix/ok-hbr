@@ -43,12 +43,16 @@ def find_launcher(path):
     return max(windows)[1] if windows else None
 
 
-def start_position(hwnd, engine):
+def launcher_button(hwnd, engine):
     session = _native.load_native().WGCSession()
     try:
         session.start(hwnd, False, True, False)
         session.request()
         frame = session.wait(2)
+    except RuntimeError as exc:
+        if "GPU readback timed out" not in str(exc):
+            raise
+        return None
     finally:
         session.close()
     if frame is None:
@@ -60,13 +64,13 @@ def start_position(hwnd, engine):
         label = "".join(text.split())
         if score < 0.8:
             continue
-        if label in ("开始更新", "立即更新", "开始下载", "立即安装"):
+        if label in ("立即更新", "开始下载", "立即安装"):
             raise RuntimeError(f"PC 启动器显示「{label}」，请完成更新或安装后重试")
-        if label in ("打开游戏", "开始游戏"):
+        if label in ("打开游戏", "开始游戏", "开始更新"):
             cx = x + (points[0][0] + points[2][0]) / 2
             cy = y + (points[0][1] + points[2][1]) / 2
             _, _, w, h = win32gui.GetClientRect(hwnd)
-            matches.append((round(cx * w / width), round(cy * h / height)))
+            matches.append((label, (round(cx * w / width), round(cy * h / height))))
     return matches[0] if len(matches) == 1 else None
 
 
@@ -75,12 +79,25 @@ def open_game(task):
         return
     manager = task.executor.device_manager
     device = manager.get_preferred_device() or {}
-    path = launcher_path(device.get("full_path") or manager.config.get("pc_full_path"))
+    game = device.get("full_path") or manager.config.get("pc_full_path")
+    path = launcher_path(game)
     deadline = monotonic() + 60
     launched = False
+    updating = False
+    retry_at = None
     while not win32gui.FindWindow("UnityWndClass", "HeavenBurnsRed"):
+        if retry_at is not None:
+            # 退出游戏后的自动检查和更新解压期间都可能提前显示「打开游戏」。
+            if any(p.info["exe"] and Path(p.info["exe"]) == Path(game)
+                   for p in psutil.process_iter(["exe"])):
+                return
+            if monotonic() < retry_at:
+                task.sleep(1)
+                continue
         if monotonic() >= deadline:
-            raise TimeoutError("未识别到 PC 启动器的「打开游戏」或「开始游戏」，请检查启动器状态")
+            if updating:
+                raise TimeoutError("等待更新完成超时，请检查 PC 启动器的更新进度")
+            raise TimeoutError("未识别到 PC 启动器的「打开游戏」「开始游戏」或「开始更新」，请检查启动器状态")
         hwnd = find_launcher(path)
         if not hwnd:
             if not launched:
@@ -94,12 +111,16 @@ def open_game(task):
                 launched = True
         elif win32gui.IsIconic(hwnd):
             win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-        elif position := start_position(hwnd, task.executor.ocr_lib()):
+        elif button := launcher_button(hwnd, task.executor.ocr_lib()):
+            label, position = button
+            if updating and label == "开始更新":
+                task.sleep(2)
+                continue
             if win32gui.FindWindow("UnityWndClass", "HeavenBurnsRed"):
                 return
             if find_launcher(path) != hwnd:
                 continue
-            task.log_info(f"点击 PC 启动器的游戏启动按钮，位置 {position}")
+            task.log_info(f"点击 PC 启动器的「{label}」，位置 {position}")
             x, y = position
             point = (y << 16) | x
             try:
@@ -109,7 +130,15 @@ def open_game(task):
                 win32gui.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, point)
             except win32gui.error as exc:
                 if exc.winerror == 5:
-                    raise RuntimeError("已识别游戏启动按钮，但 Windows 拒绝点击，请以管理员权限运行脚本") from exc
+                    raise RuntimeError(f"已识别「{label}」，但 Windows 拒绝点击，请以管理员权限运行脚本") from exc
                 raise
-            break
-        task.sleep(0.5)
+            if label != "开始更新":
+                if retry_at is not None:
+                    return
+                retry_at = monotonic() + 10
+                deadline = max(deadline, retry_at + 30)
+                continue
+            updating = True
+            deadline = monotonic() + 30 * 60
+            task.log_info("等待 PC 启动器更新完成，最多等待 30 分钟")
+        task.sleep(2 if updating else 0.5)

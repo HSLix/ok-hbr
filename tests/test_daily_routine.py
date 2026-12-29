@@ -3,6 +3,7 @@ from unittest.mock import Mock, patch
 
 from config import config
 from daily_routine import DailyRoutineTask
+from daily_draw import DailyDrawTask
 from daily_stamina import DailyStaminaTask
 from event_deadline import EventDeadlineTask
 from gift_reward import GiftRewardTask
@@ -10,6 +11,7 @@ from home import NetworkDisconnected
 from idle_reward import IdleRewardTask
 from mission_reward import MissionRewardTask
 from title_entry import CloseGameTask, TitleEntryTask
+from weekly_pack import WeeklyPackTask
 
 
 class DailyRoutineTests(unittest.TestCase):
@@ -18,7 +20,7 @@ class DailyRoutineTests(unittest.TestCase):
         self.routine = DailyRoutineTask(executor=executor, app=None)
         self.routine.config = self.routine.default_config.copy()
         self.routine.log_info = Mock()
-        self.order = [TitleEntryTask, IdleRewardTask, DailyStaminaTask,
+        self.order = [TitleEntryTask, IdleRewardTask, WeeklyPackTask, DailyDrawTask, DailyStaminaTask,
                       MissionRewardTask, GiftRewardTask, EventDeadlineTask, CloseGameTask]
         self.calls = []
         self.tasks = {}
@@ -46,6 +48,7 @@ class DailyRoutineTests(unittest.TestCase):
         events = self.tasks[EventDeadlineTask]
         events.run_task = EventDeadlineTask.run_task.__get__(events)
         events.require = Mock()
+        events.ticket_available = Mock(return_value=False)
         events.tap = Mock()
         events.read = Mock(return_value=[])
         events.notification = Mock()
@@ -95,4 +98,4 @@ class DailyRoutineTests(unittest.TestCase):
         self.tasks[DailyStaminaTask].run_task.side_effect = NetworkDisconnected
         self.routine.run()
         recover.assert_called_once()
-        self.assertEqual(self.calls, self.order[:2])
+        self.assertEqual(self.calls, self.order[:4])

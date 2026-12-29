@@ -20,6 +20,8 @@ class MissionRewardTests(unittest.TestCase):
         self.task.log_info = Mock()
         self.task.wait_until = Mock(return_value=True)
         self.task.claim = Mock()
+        self.task.mission_page = Mock(return_value=True)
+        self.task.selected = Mock(return_value=True)
 
     def test_dot_sizes_and_highlight(self):
         self.frame[123:163, 37:236] = (118, 79, 168)
@@ -54,7 +56,7 @@ class MissionRewardTests(unittest.TestCase):
         dot(self.frame, 427, 129, 5)
         self.task.check_dialogs = Mock()
         self.task.on_home = Mock(return_value=True)
-        self.task.selected = Mock(side_effect=[False, False, True])
+        self.task.mission_page = Mock(side_effect=[False, False, True])
 
         def wait(condition, time_out, **kwargs):
             for _ in range(0, time_out, 10):

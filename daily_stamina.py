@@ -5,6 +5,7 @@ import re
 import numpy as np
 
 from viewport import Viewport
+from reward import highlighted
 
 from home import HomeTask
 
@@ -46,11 +47,19 @@ def prism_label(text):
     return re.sub(r"掩面死神[〇Ο0]", "掩面死神O", text)
 
 
-def detail_rows(boxes, viewport):
-    # 名称中心在对应「详情」上方约 20 像素，忽略列表边缘残缺的行。
-    rows = [(prism_label(b.name), round(viewport.logical_y(b.y + b.height / 2))) for b in boxes]
-    buttons = [y for name, y in rows if name == "详情" and 205 <= y <= 575]
-    return {name: y for name, top in rows for y in buttons if 10 <= y - top <= 30}
+def prism_rows_by_name(boxes, viewport, levels=False):
+    rows = {}
+    for box in boxes:
+        name = prism_label(box.name)
+        if levels:
+            match = re.fullmatch(r"LV[.．]?(\d+)", name)
+            if not match:
+                continue
+            name = "等级" + match[1]
+        y = round(viewport.logical_y(box.y + box.height / 2))
+        if 95 <= y <= 660:
+            rows[name] = y
+    return rows
 
 
 def visible_cards(boxes):
@@ -91,10 +100,10 @@ class OrbTask(BattleTask):
         })
 
     def open_list(self):
-        self.tap(888, 640)
-        self.require(lambda: "光球BOSS" in self.text_at(962, 495, 1100, 555),
+        self.tap(911, 640)
+        self.require(lambda: "光球BOSS" in self.text_at(866, 590, 1045, 631),
                      "强化 / 养成菜单中未找到光球 Boss")
-        self.tap(1029, 475)
+        self.tap(944, 610)
         self.require(lambda: "光球技能" in self.text_at(1010, 20, 1265, 83),
                      "未进入光球 Boss 列表", timeout=20)
 
@@ -195,7 +204,7 @@ class OrbTask(BattleTask):
                 return "detail"
             if "光球技能" in self.text_at(1010, 20, 1265, 83):
                 return "list"
-            if "光球BOSS" in self.text_at(962, 495, 1100, 555):
+            if "光球BOSS" in self.text_at(866, 590, 1045, 631):
                 return "menu"
             if self.on_home():
                 return "home"
@@ -208,7 +217,7 @@ class OrbTask(BattleTask):
             self.require(lambda: "光球技能" in self.text_at(1010, 20, 1265, 83), "未返回光球列表")
         if page != "menu":
             self.tap(52, 50)
-            self.require(lambda: "光球BOSS" in self.text_at(962, 495, 1100, 555), "未返回养成菜单")
+            self.require(lambda: "光球BOSS" in self.text_at(866, 590, 1045, 631), "未返回养成菜单")
         self.tap(52, 50)
         self.require(self.on_home, "未返回主页")
 
@@ -373,9 +382,9 @@ class DailyStaminaTask(OrbTask):
         })
 
     def open_dungeon(self, kind):
-        self.tap(888, 640)
-        self.require(lambda: self.text_at(617, 619, 699, 669) == "废域", "未找到废域入口")
-        self.tap(657, 592)
+        self.tap(911, 640)
+        self.require(lambda: self.text_at(867, 303, 985, 348) == "废域", "未找到废域入口")
+        self.tap(915, 327)
         self.require(lambda: self.text_at(90, 12, 188, 54) == "废域", "未进入废域")
 
         def categories():
@@ -445,7 +454,7 @@ class DailyStaminaTask(OrbTask):
                 return "list"
             if self.text_at(90, 12, 188, 54) == "废域":
                 return "category"
-            if self.text_at(617, 619, 699, 669) == "废域":
+            if self.text_at(867, 303, 985, 348) == "废域":
                 return "menu"
             if self.on_home():
                 return "home"
@@ -486,34 +495,58 @@ class DailyStaminaTask(OrbTask):
             return False
         return self.confirm_stamina("体力")
 
-    def scroll_prism(self, later):
-        # Unity 拖动时读取系统光标。每次移动约两行，保留相邻页重叠。
-        completed = self.drag_vertical(640, 520 if later else 250, 290 if later else 480)
-        self.sleep(0.6)
-        return completed
+    def select_prism_row(self, title, choices, target, levels=False):
+        region = (35, 85, 272, 688) if levels else (515, 92, 950, 678)
+        x = 160 if levels else 640
 
-    def select_prism_row(self, title, choices, target):
         def visible():
-            if self.text_at(540, 120, 747, 170) == title:
-                rows = detail_rows(self.read(142, 182, 1110, 597), self.viewport)
+            if self.text_at(90, 10, 310, 54) == title:
+                rows = prism_rows_by_name(self.read(*region), self.viewport, levels)
                 return {key: rows[key] for key in choices if key in rows}
 
         seen = set()
         for _ in choices:
-            rows = self.require(visible, f"未找到{title}的详情列表")
+            rows = self.require(visible, f"未找到{title}的关卡列表")
             if target in rows:
-                self.tap(1015, rows[target])
+                self.tap(x, rows[target])
                 return True
             page = tuple(rows)
             if page in seen:
                 break
             seen.add(page)
-            index = choices.index(target)
-            if choices.index(page[0]) < index < choices.index(page[-1]):
-                break
-            if not self.scroll_prism(index > choices.index(page[-1])):
+            later = choices.index(target) > choices.index(page[-1])
+            if not self.drag_vertical(x, 520 if later else 250, 245 if later else 525):
                 return False
-        raise RuntimeError(f"未找到{target}的详情")
+            self.sleep(0.6)
+        raise RuntimeError(f"未找到{target}")
+
+    def prism_ready(self):
+        return (self.text_at(648, 68, 820, 111) == "CLEAR"
+                and self.text_at(980, 590, 1245, 683) == "跳过"
+                and highlighted(self.frame, 1020, 630))
+
+    def skip_selected_prism(self, target):
+        def selected():
+            return (self.text_at(1104, 389, 1244, 431) == "体力"
+                    and self.text_at(1100, 301, 1240, 352) == "已选择")
+
+        if not selected():
+            self.require(lambda: self.text_at(1104, 389, 1244, 431) == "体力", "未识别普通体力")
+            self.tap(1173, 377)
+            self.require(selected, "未选中普通体力")
+        amount = self.text_at(1166, 423, 1237, 460)
+        if not amount.isdecimal():
+            raise RuntimeError("无法识别普通体力")
+        if int(amount) == 0:
+            self.log_info("普通体力为零，跳过棱镜战")
+            return True
+        cost = min(int(amount), 5)
+        if cost > 1:
+            self.tap(1210, 519)
+        self.require(lambda: self.text_at(970, 492, 1040, 550) in (f"×{cost}", f"X{cost}")
+                     and selected() and target() and self.prism_ready(), "未确认目标关卡、普通体力和奖励倍率")
+        self.tap(1109, 630)
+        return self.finish_skip()
 
     def skip_prism(self, mode):
         title = mode.removesuffix("（跳过）")
@@ -523,67 +556,62 @@ class DailyStaminaTask(OrbTask):
             spider = boss == "阿拉克尼巨蛛A"
             levels = SPIDER_LEVELS if spider else GEM_LEVELS
             level = self.config["巨蛛等级" if spider else "宝石棱镜战等级"]
-            region, entry = (830, 459, 950, 503), (888, 430)
+            region, entry = (864, 430, 1075, 476), (948, 455)
         else:
             bosses, levels = PRISM_BOSSES, PRISM_LEVELS
             boss, level = self.config["棱镜战种类"], self.config["棱镜战等级"]
-            region, entry = (695, 504, 803, 550), (748, 475)
+            region, entry = (864, 172, 1010, 219), (927, 197)
         if boss not in bosses or level not in levels:
             raise ValueError(f"请检查{title}种类和等级")
 
-        self.tap(888, 640)
+        self.tap(911, 640)
         self.require(lambda: self.text_at(*region) == title, f"未找到{title}入口")
         self.tap(*entry)
-        target = boss + level
-        if not (self.select_prism_row(title, bosses, boss)
-                and self.select_prism_row(title, [boss + item for item in levels], target)):
-            self.log_info("鼠标已移动，跳过本次棱镜战")
-            self.leave_training_prism(title, boss, bosses, region)
-            return
+        target = prism_label(boss + level)
+        if (self.select_prism_row(title, bosses, boss)
+                and self.select_prism_row("棱镜战", levels, level, levels=True)):
+            def detail():
+                return prism_label(self.text_at(650, 99, 1230, 153)) == target
 
-        def detail():
-            return (self.text_at(545, 80, 735, 132) == title
-                    and prism_label(self.text_at(344, 144, 893, 196)) == target)
-
-        self.require(lambda: detail() and self.text_at(822, 542, 1040, 614) == "跳过",
-                     f"未确认{target}的跳过按钮")
-        if self.start_skip(931, 578):
-            self.confirm_multiplier("体力")
-            if not self.finish_skip():
+            self.require(lambda: detail() and self.prism_ready(), f"未确认{target}的跳过按钮")
+            if not self.skip_selected_prism(detail):
                 return
         else:
-            self.require(lambda: detail() and self.text_at(245, 541, 445, 614) == "取消",
-                         "未找到棱镜战取消按钮")
-            self.tap(340, 578)
+            self.log_info("鼠标已移动，跳过本次棱镜战")
+        self.leave_training_prism(title, region)
 
-        self.leave_training_prism(title, boss, bosses, region)
-
-    def leave_training_prism(self, title, boss, bosses, region):
+    def leave_training_prism(self, title, region):
         def location():
-            if self.text_at(540, 120, 747, 170) == title:
-                rows = detail_rows(self.read(142, 182, 1110, 597), self.viewport)
-                if any(name.startswith(boss + "等级") for name in rows):
-                    return "levels"
-                if rows.keys() & set(bosses):
-                    return "bosses"
-            if self.text_at(*region) == title:
-                return "menu"
             if self.on_home():
                 return "home"
+            if self.text_at(*region) == title:
+                return "menu"
+            if self.text_at(90, 10, 310, 54) in (title, "棱镜战"):
+                if "等级" in self.text_at(650, 99, 1230, 153):
+                    return "levels"
+                return "bosses"
 
         pages = ["levels", "bosses", "menu", "home"]
-        close = {"levels": (1155, 134), "bosses": (1155, 134), "menu": (52, 50)}
         page = self.require(location, "未识别到棱镜战返回路径", 20)
         while page != "home":
-            self.tap(*close[page])
+            self.tap(52, 50)
             following = pages[pages.index(page) + 1:]
             page = self.require(lambda: found if (found := location()) in following else None,
                                 "棱镜战返回后未识别到上一级页面")
 
     def prism_rows(self):
-        boxes = self.read(485, 112, 851, 663)
-        if any("难度" in b.name for b in boxes):
-            return boxes
+        return [b for b in self.read(30, 92, 270, 687) if "难度" in b.name]
+
+    def select_event_prism(self, rows):
+        for y in sorted({round(self.viewport.logical_y(b.y + b.height / 2)) for b in rows}, reverse=True):
+            if not 100 <= y <= 650:
+                continue
+            self.tap(155, y)
+            self.sleep(0.5)
+            if self.executor.next_frame(time_out=2) is None:
+                continue
+            if "难度" in self.text_at(650, 99, 1230, 153) and self.prism_ready():
+                return self.text_at(650, 99, 1230, 153)
 
     def leave_prism(self):
         self.require(lambda: self.text_at(90, 12, 222, 58) == "棱镜战"
@@ -601,7 +629,7 @@ class DailyStaminaTask(OrbTask):
     def skip_event_prism(self):
         self.require(lambda: self.on_home() and self.text_at(644, 572, 727, 606) == "活动",
                      "未找到主页活动入口")
-        self.tap(724, 630)
+        self.tap(681, 584)
         self.require(lambda: "讨伐列表" in self.text_at(1030, 12, 1277, 82)
                      and "开放中" in self.text_at(185, 81, 312, 146), "未找到开放中的当期活动")
         self.tap(250, 345)
@@ -615,26 +643,12 @@ class DailyStaminaTask(OrbTask):
         self.precise_click(button.x + button.width // 2, button.y + button.height // 2)
         rows = self.require(lambda: self.text_at(90, 12, 222, 58) == "棱镜战"
                             and self.prism_rows(), "未识别到棱镜战列表", 20)
-        # CLEAR 位于行标题上方，同行右侧箭头中心比标记中心低约 48 像素。
-        targets = [round(self.viewport.logical_y(b.y + b.height / 2)) + 48
-                   for b in rows if normalize(b.name) == "CLEAR"]
-        y = max((y for y in targets if 120 <= y <= 655), default=None)
-        if y is None:
-            self.log_info("当前列表未找到可见的 CLEAR 关卡，跳过活动棱镜战")
-            self.leave_prism()
+        target = self.select_event_prism(rows)
+        if not target:
+            self.log_info("当前可见难度中没有已通关且可跳过的活动棱镜战，返回主页")
+        elif not self.skip_selected_prism(lambda: self.text_at(650, 99, 1230, 153) == target):
             return
-        self.tap(1178, y)
-        self.require(lambda: "挑战棱镜战" in self.text_at(480, 78, 794, 136)
-                     and self.text_at(822, 542, 1040, 614) == "跳过", "未确认棱镜战跳过按钮")
-        if not self.start_skip(931, 578):
-            self.require(lambda: "挑战棱镜战" in self.text_at(480, 78, 794, 136)
-                         and self.text_at(245, 541, 445, 614) == "取消", "未找到棱镜战取消按钮")
-            self.tap(340, 578)
-            self.leave_prism()
-            return
-        self.confirm_multiplier("体力")
-        if self.finish_skip():
-            self.leave_prism()
+        self.leave_prism()
 
     def finish_skip(self):
         def skip_team():
@@ -662,7 +676,7 @@ class DailyStaminaTask(OrbTask):
     def run_task(self):
         self.require(self.on_home, "未识别到主页，未操作")
         # 只读体力菱形与加号之间的数字，识别不确定时仍由道具窗口核对。
-        stamina = self.ui_ocr(x=854 / 1280, y=41 / 720, to_x=880 / 1280, to_y=65 / 720,
+        stamina = self.ui_ocr(x=851 / 1280, y=34 / 720, to_x=873 / 1280, to_y=58 / 720,
                            det=False, threshold=0.95)
         if len(stamina) == 1 and stamina[0].name.strip() == "0":
             self.log_info("主页普通体力为零，跳过日常体力消耗及全部追加挑战")

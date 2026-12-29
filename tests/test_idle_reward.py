@@ -9,7 +9,7 @@ from idle_reward import IdleRewardTask, hourglass_fill
 
 def home_frame(fill):
     frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
-    icon = frame[273:365, 101:193]
+    icon = frame[217:309, 94:186]
     icon[:] = (108, 76, 89)
     icon[round((1 - fill) * 92):] = (156, 110, 181)
     for y in (17, 74):

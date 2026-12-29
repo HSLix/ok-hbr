@@ -40,6 +40,8 @@ config = {
     "onetime_tasks": [
         ["title_entry", "TitleEntryTask"],
         ["idle_reward", "IdleRewardTask"],
+        ["weekly_pack", "WeeklyPackTask"],
+        ["daily_draw", "DailyDrawTask"],
         ["daily_stamina", "DailyStaminaTask"],
         ["daily_stamina", "RepeatOrbTask"],
         ["encounter", "EncounterTask"],

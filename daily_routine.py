@@ -1,5 +1,7 @@
 """按顺序执行已开启的日常任务。"""
 
+from app_notifications import LOTTERY_RESULT, REMINDER_TITLE
+from daily_draw import DailyDrawTask
 from daily_stamina import DailyStaminaTask
 from event_deadline import EventDeadlineTask
 from gift_reward import GIFT_EXPIRY, GiftRewardTask
@@ -7,12 +9,15 @@ from home import HomeTask
 from idle_reward import IdleRewardTask
 from mission_reward import MissionRewardTask
 from title_entry import CloseGameTask, TitleEntryTask
+from weekly_pack import WeeklyPackTask
 
 
 class DailyRoutineTask(HomeTask):
     STEPS = (
         ("初始化", TitleEntryTask),
         ("领取时之修炼场(挂机)奖励", IdleRewardTask),
+        ("自动领取每周免费礼包", WeeklyPackTask),
+        ("检查每日免费1抽", DailyDrawTask),
         ("日常体力消耗", DailyStaminaTask),
         ("领取任务奖励", MissionRewardTask),
         ("领取礼物", GiftRewardTask),
@@ -29,6 +34,7 @@ class DailyRoutineTask(HomeTask):
 
     def run_task(self):
         self.info.pop(GIFT_EXPIRY, None)
+        self.info.pop(LOTTERY_RESULT, None)
         steps = [(name, cls) for name, cls in self.STEPS if self.config[name]]
         if not steps:
             self.log_info("未开启任何日常任务，跳过执行")
@@ -45,4 +51,6 @@ class DailyRoutineTask(HomeTask):
                 task.run_task()
             finally:
                 task.info = old_info
+        if not self.config["检查活动截止"] and (image := self.info.get(LOTTERY_RESULT)):
+            self.notification(f"{LOTTERY_RESULT}：{image}", title=REMINDER_TITLE, tray=True)
         self.log_info("一键日常已完成")

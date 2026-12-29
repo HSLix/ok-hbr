@@ -8,13 +8,19 @@ class UnknownGameError(RuntimeError):
     pass
 
 
-def dismiss_network_dialog(task):
+class RepeatedDisconnect(RuntimeError):
+    pass
+
+
+def dismiss_network_dialog(task, *, repeated=False):
     lines = task.ui_ocr(x=0.22, y=0.37, to_x=0.78, to_y=0.58, target_height=1080)
     text = "".join("".join(line.name for line in lines).split())
     if "未知错误" in text:
         raise UnknownGameError("检测到未知错误")
     if "连接不到网络" not in text:
         return None
+    if repeated:
+        raise RepeatedDisconnect("连接不到网络已达到重启次数阈值")
 
     buttons = task.ui_ocr(x=0.37, y=0.69, to_x=0.63, to_y=0.84,
                        match=OK, target_height=1080)

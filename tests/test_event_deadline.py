@@ -1,4 +1,5 @@
 import unittest
+import numpy as np
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 from xml.etree import ElementTree
@@ -14,6 +15,25 @@ class EventDeadlineTests(unittest.TestCase):
         self.task.tap = Mock()
         self.task.on_home = Mock(return_value=True)
         self.task.notification = Mock()
+        self.task.ticket_available = Mock(return_value=False)
+
+    def test_ticket_dot(self):
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        screen = SimpleNamespace(frame=frame)
+        frame[522:532, 491:501] = (109, 69, 92)
+        self.assertFalse(EventDeadlineTask.ticket_available(screen))
+        frame[522:532, 491:501] = (166, 41, 246)
+        self.assertTrue(EventDeadlineTask.ticket_available(screen))
+
+    def test_ticket_before_summary(self):
+        self.task.ticket_available.return_value = True
+        self.task.text_at = Mock(side_effect=[
+            "赛季奖章兑换所", "已获取异时层入场券", "", "高级奖章兑换所", "赛季奖章兑换所"])
+        self.task.read = Mock(return_value=[])
+        self.task.run()
+        self.assertEqual(self.task.tap.call_args_list, [
+            call(1046, 640), call(225, 578), call(640, 500), call(52, 50), call(52, 50)])
+        self.task.notification.assert_called_once()
 
     def test_battle_menu_summary(self):
         rows = {
@@ -25,7 +45,7 @@ class EventDeadlineTests(unittest.TestCase):
         self.task.read = lambda x, y, r, b: [
             SimpleNamespace(name=text, x=i) for i, text in enumerate(rows[y])]
         self.task.run()
-        self.assertEqual(self.task.tap.call_args_list, [call(995, 640), call(52, 50)])
+        self.assertEqual(self.task.tap.call_args_list, [call(1046, 640), call(52, 50)])
         self.assertEqual(self.task.on_home.call_count, 2)
         self.task.notification.assert_called_once()
         self.assertEqual(self.task.notification.call_args.args[0],

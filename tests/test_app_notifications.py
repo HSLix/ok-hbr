@@ -4,12 +4,21 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, call, patch
 
 from PIL import Image
+import numpy as np
+from app_notifications import save_lottery_result, reminder_toast_xml
 
 from app_notifications import APP_ID, HbrApp, register_identity
 from config import config
 
 
 class NotificationTests(unittest.TestCase):
+    def test_only_current_result_in_reminder(self):
+        with TemporaryDirectory() as folder, patch("app_notifications.LOTTERY_DIR", Path(folder)):
+            name = save_lottery_result(np.zeros((720, 1280, 3), dtype=np.uint8))
+            self.assertTrue((Path(folder) / name).is_file())
+            preview = (Path(folder) / name).with_suffix(".jpg")
+            self.assertIn(preview.as_uri(), reminder_toast_xml(f"活动信息\n扭蛋结果：{name}"))
+            self.assertNotIn("<image", reminder_toast_xml("活动信息"))
     @patch("app_notifications.ctypes.oledll.shell32.SetCurrentProcessExplicitAppUserModelID")
     @patch("app_notifications.winreg")
     def test_windows_identity(self, registry, set_id):

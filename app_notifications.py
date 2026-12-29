@@ -2,6 +2,8 @@
 
 import ctypes
 import logging
+import re
+from datetime import datetime
 from pathlib import Path
 import winreg
 from xml.sax.saxutils import escape
@@ -14,6 +16,37 @@ from game_window import game_windows
 
 APP_ID = "ok-hbr.Desktop"
 REMINDER_TITLE = "日常提醒"
+LOTTERY_RESULT = "扭蛋结果"
+LOTTERY_DIR = Path(__file__).resolve().parent / "screenshots" / "lottery"
+
+
+def save_lottery_result(frame):
+    import cv2
+
+    LOTTERY_DIR.mkdir(parents=True, exist_ok=True)
+    path = LOTTERY_DIR / (datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".png")
+    image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    image.save(path)
+    image.thumbnail((960, 540))
+    image.save(path.with_suffix(".jpg"), quality=92)
+    return path.name
+
+
+def reminder_image(message):
+    # ok-script 的通知队列只传递字符串，用本轮唯一文件名关联截图。
+    names = re.findall(r"^扭蛋结果：(\d{8}-\d{6}-\d{6}\.png)$", message, re.M)
+    previews = [(LOTTERY_DIR / name).with_suffix(".jpg") for name in names]
+    previews = [path for path in previews if path.is_file()]
+    if len(previews) <= 1:
+        return previews[0] if previews else None
+
+    sheet = Image.new("RGB", (960, 540 * len(previews)))
+    for index, path in enumerate(previews):
+        with Image.open(path) as image:
+            sheet.paste(image.resize((960, 540)), (0, index * 540))
+    target = previews[-1].with_suffix(".summary.jpg")
+    sheet.save(target, quality=92)
+    return target
 
 
 def reminder_toast_xml(message):
@@ -22,6 +55,8 @@ def reminder_toast_xml(message):
         f'<group><subgroup><text hint-wrap="true">{escape(line)}</text></subgroup></group>'
         for line in message.splitlines()
     )
+    if image := reminder_image(message):
+        rows += f'<image src="{escape(image.as_uri())}" alt="扭蛋结果"/>'
     return (
         '<toast scenario="reminder"><visual><binding template="ToastGeneric">'
         f'<text>{REMINDER_TITLE}</text>{rows}</binding></visual>'
@@ -73,6 +108,9 @@ class HbrTrayNotifier(TraySystemNotifier):
             box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             box.setWindowTitle(title)
             box.setText(message)
+            if image := reminder_image(message):
+                from PySide6.QtGui import QPixmap
+                box.setIconPixmap(QPixmap(str(image)).scaledToWidth(480))
             box.setStandardButtons(QMessageBox.StandardButton.Ok)
             box.button(QMessageBox.StandardButton.Ok).setText("已查看")
             box.show()

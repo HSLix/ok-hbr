@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 
@@ -39,11 +39,47 @@ class GiftTests(unittest.TestCase):
             return True
 
         self.task.drag_vertical.side_effect = drag
-        self.task.run()
+        with patch.object(self.task, "require", wraps=self.task.require) as require:
+            self.task.run()
+        require.assert_any_call(self.task.reward_ok, "未确认礼物领取成功", timeout=120)
         self.assertEqual(self.task.tap.call_args_list, [
             call(290, 645), call(1100, 633), call(800, 605), call(52, 50)])
         self.task.drag_vertical.assert_called_once_with(1216, 164.5, 590)
         self.task.info_set.assert_called_once_with("礼物最早过期", "还剩7天")
+
+    def test_missed_claim_retries_only_on_active_gift_page(self):
+        self.frame[620:645, 1000:1040] = (129, 85, 176)
+        self.task.confirm_dialog = Mock(side_effect=[False] * 4 + [True])
+
+        def poll(condition, **kwargs):
+            clock.return_value = 1
+            self.assertFalse(condition())
+            clock.return_value = 3
+            self.task.gift_page.return_value = False
+            self.assertFalse(condition())
+            self.task.gift_page.return_value = True
+            self.frame[:] = 0
+            self.assertFalse(condition())
+            self.task.tap.assert_called_once_with(1100, 633)
+            self.frame[620:645, 1000:1040] = (129, 85, 176)
+            self.assertFalse(condition())
+            clock.return_value = 6
+            return condition()
+
+        self.task.wait_until.side_effect = poll
+        with patch("gift_reward.monotonic", return_value=0) as clock:
+            self.task.open_claim_dialog()
+        self.assertEqual(self.task.tap.call_args_list, [call(1100, 633)] * 2)
+
+    def test_claim_retries_are_bounded(self):
+        self.frame[620:645, 1000:1040] = (129, 85, 176)
+        self.task.confirm_dialog = Mock(return_value=False)
+        self.task.wait_until.side_effect = lambda condition, **kw: any(
+            condition() for _ in range(8))
+        with patch("gift_reward.monotonic", side_effect=range(0, 60, 3)):
+            with self.assertRaisesRegex(RuntimeError, "统一领取礼物确认框"):
+                self.task.open_claim_dialog()
+        self.assertEqual(self.task.tap.call_args_list, [call(1100, 633)] * 4)
 
     def test_no_scrollbar_or_disabled_button(self):
         self.task.run()

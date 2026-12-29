@@ -16,7 +16,7 @@ def hourglass_fill(frame):
     """返回粉色液面的相对高度。图标不匹配时返回 None。"""
     vp = Viewport.from_frame(frame)
     # 按游戏画面比例定位，统一到 184×184 的沙漏圆盘。
-    icon = vp.crop(frame, 202 / 3, 546 / 3, 386 / 3, 730 / 3)
+    icon = vp.crop(frame, 187 / 3, 434 / 3, 371 / 3, 618 / 3)
     if not icon.size:
         return None
     icon = cv2.resize(icon, (184, 184))
@@ -106,7 +106,7 @@ class IdleRewardTask(HomeTask):
         if self.read_fill() < self.MIN_FILL:
             self.log_info("沙漏未达五成，保持当前挂机")
             return
-        self.tap(294 / 3, 638 / 3)
+        self.tap(93, 175)
         self.click_button(self.wait_for_screen(self.end_button, time_out=10, settle_time=0.3))
         self.finish_results()
         if not self.wait_for_screen(self.on_home, time_out=15, settle_time=0.5) or self.read_fill() >= self.MIN_FILL:

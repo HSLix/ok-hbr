@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import psutil
+import numpy as np
 from ok import HeadlessApp
 
 from network_dialog import UnknownGameError
@@ -37,7 +38,118 @@ class TitleEntryTests(unittest.TestCase):
     def advance(self, seconds):
         self.now += seconds
 
+    def labels(self, *regions):
+        self.task.read = Mock(side_effect=[[SimpleNamespace(name=s) for s in names] for names in regions])
+        self.task.tap = Mock()
+
+    def test_lottery_free_single_and_ten(self):
+        for n, confirm in [(1, "单抽"), (10, "10连抽")]:
+            self.labels(["扭蛋"], ["SKIP"], ["还有1次免费"], ["每日1次免费", f"抽取{n}次"],
+                        [f"是否使用0个晶石购买0GP，并进行{n}次扭蛋？"], ["取消"], [confirm])
+            count = self.task.handle_login_lottery()
+            self.assertEqual(count, n)
+            self.assertEqual(self.task.handle_login_lottery(count), "confirmed")
+            self.assertEqual(self.task.tap.call_count, 2)
+
+    def test_lottery_never_uses_paid_draw(self):
+        self.labels(["扭蛋"], ["SKIP"], ["最多免费100次"], ["抽取10次"])
+        self.assertEqual(self.task.handle_login_lottery(), "skipped")
+        self.task.tap.assert_called_once_with(1184, 46)
+        self.labels(["是否使用3000个晶石购买0GP，并进行10次扭蛋？"], ["取消"], ["10连抽"])
+        self.assertEqual(self.task.handle_login_lottery(10), "cancelled")
+        self.task.tap.assert_called_once_with(480, 548)
+
+    @patch("title_entry.save_lottery_result", return_value="result.png")
+    def test_save_result_before_dismissing(self, save):
+        self.labels(["扭蛋结果"], ["OK"])
+        self.assertEqual(self.task.handle_login_lottery(), "result")
+        save.assert_called_once()
+        self.assertEqual(self.task.info["扭蛋结果"], "result.png")
+        self.task.tap.assert_called_once_with(640, 624)
+
+    def test_fortune_requires_login_bonus(self):
+        self.labels(["抽签"], ["新年抽签", "LOGIN BONUS"])
+        self.assertTrue(self.task.login_fortune())
+        self.labels(["OK"], ["今日运势"], ["新年抽签", "LOGINBONUS"])
+        self.assertTrue(self.task.login_fortune())
+        self.labels(["OK"], ["其他信息"])
+        self.assertFalse(self.task.login_fortune())
+        self.task.tap.assert_not_called()
+
+    def test_notice_checks_before_closing(self):
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.task.executor.frame = frame
+        self.labels(["全部设为已读"], ["全部设为已读"])
+        def check(**kwargs):
+            frame[654:668, 132:150] = 255
+            return frame
+        self.task.executor.next_frame.side_effect = check
+        self.assertTrue(self.task.mark_login_notices())
+        self.assertEqual([c.args for c in self.task.tap.call_args_list], [(141, 661), (1184, 78)])
+        self.labels(["全部设为已读"])
+        self.assertTrue(self.task.mark_login_notices())
+        self.task.tap.assert_called_once_with(1184, 78)
+
+    def test_confirm_resource_update(self):
+        lines = [SimpleNamespace(name=s) for s in ("需要更新146MB的数据资源。", "确定要开始下载吗？")]
+        button = SimpleNamespace(x=2301, y=1595, width=214, height=128)
+        self.task.ui_ocr = Mock(side_effect=[lines, [button]])
+        self.task.precise_click = Mock()
+        self.assertTrue(self.task.confirm_resource_update())
+        self.task.precise_click.assert_called_once_with(2408, 1659)
+
+    def test_unrelated_download_is_ignored(self):
+        self.task.ui_ocr = Mock(return_value=[SimpleNamespace(name="确定要开始下载吗？")])
+        self.task.precise_click = Mock()
+        self.assertFalse(self.task.confirm_resource_update())
+        self.task.precise_click.assert_not_called()
+
+    def test_read_download_progress(self):
+        self.task.ui_ocr = Mock(return_value=[SimpleNamespace(name=s) for s in ("1236.6／", "35635.4 MB")])
+        self.assertEqual(self.task.download_progress(), (1236.6, 35635.4))
+        self.task.ui_ocr.return_value = [SimpleNamespace(name="配置中 (185/790)")]
+        self.assertIsNone(self.task.download_progress())
+
+    def test_mid_download_extends_wait_despite_loading_and_missing_frames(self):
+        self.task.FINISH_TIMEOUT = 3
+        self.task.DOWNLOAD_STALL_TIMEOUT = 40
+        self.task.has_now_loading = lambda: self.now < 10
+        self.task.download_progress = lambda: None if 10 <= self.now < 30 else (self.now, 35635.4)
+        self.task.reached_home = lambda: self.now >= 150
+        self.assertTrue(self.task.run_task())
+        self.task.click.assert_not_called()
+
+    def test_stalled_download_times_out(self):
+        self.task.DOWNLOAD_STALL_TIMEOUT = 15
+        self.task.download_progress = lambda: (1507.8, 35635.4)
+        self.task.has_now_loading = lambda: True
+        with self.assertRaisesRegex(TimeoutError, "未检测到进展"):
+            self.task.run_task()
+        self.assertEqual(self.now, 15)
+
+    def test_next_resource_pack_after_loading_disappears(self):
+        prompts = []
+        def confirm(pending):
+            if self.now in (0, 25) and self.now not in prompts:
+                prompts.append(self.now)
+                return True
+            return False
+        self.task.confirm_resource_update = confirm
+        self.task.has_now_loading = lambda: self.now < 5
+        self.task.reached_home = lambda: self.now >= 30
+        self.assertTrue(self.task.run_task())
+        self.assertEqual(prompts, [0, 25])
+
+    def test_download_prompt_during_now_loading(self):
+        self.task.has_now_loading = lambda: True
+        self.task.confirm_resource_update = Mock(side_effect=[False, True, False])
+        self.task.download_progress = Mock(side_effect=[None, (10, 35635.4)])
+        self.task.reached_home = lambda: self.now >= 5
+        self.assertTrue(self.task.run_task())
+        self.assertEqual(self.task.download_progress.call_count, 2)
+
     def test_network_dialog_before_home(self):
+        self.task.download_progress = Mock(return_value=None)
         self.task.precise_click = Mock()
         self.task.reached_home = Mock(return_value=True)
         lines = [SimpleNamespace(name=s) for s in ("连接不", "到 网络。")]
@@ -49,6 +161,26 @@ class TitleEntryTests(unittest.TestCase):
             self.task.precise_click.assert_called_once_with(640, 550)
             self.task.precise_click.reset_mock()
         self.task.reached_home.assert_not_called()
+
+    @patch("title_entry.close_game")
+    def test_sixth_disconnect_restarts_from_launcher_and_resets_count(self, close):
+        self.task.download_progress = Mock(return_value=(7020.1, 35635.4))
+        self.task.precise_click = Mock()
+        self.task.ocr.side_effect = [
+            [SimpleNamespace(name="连接不到网络")],
+            [SimpleNamespace(x=600, y=530, width=80, height=40)],
+        ] * 5 + [[SimpleNamespace(name="连接不到网络")]] + [
+            [SimpleNamespace(name="连接不到网络")],
+            [SimpleNamespace(x=600, y=530, width=80, height=40)],
+        ] + [[]] * 10
+        close.side_effect = lambda *_: self.assertEqual(self.task.precise_click.call_count, 5)
+        self.task.reached_home = lambda: close.called and self.task.disconnect_count == 1
+        self.assertTrue(self.task.run_task())
+        self.assertEqual(self.task.precise_click.call_count, 6)
+        self.assertEqual(self.task.disconnect_count, 0)
+        close.assert_called_once_with(self.task, "重启")
+        self.launch.assert_called_once_with(self.task)
+        self.task.click.assert_not_called()
 
     def test_disconnect_waits_for_title_before_reentering(self):
         self.task.precise_click = Mock()

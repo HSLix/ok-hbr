@@ -7,7 +7,7 @@ from viewport import Viewport
 
 from daily_stamina import DailyStaminaTask, RepeatOrbTask, GROUPS, ORB_GROUP, visible_cards
 from daily_stamina import (PRISM, GEM_PRISM, GEM_CHOICES, PRISM_BOSSES, PRISM_LEVELS,
-                           GEM_LEVELS, SPIDER_LEVELS, detail_rows)
+                           GEM_LEVELS, SPIDER_LEVELS, prism_rows_by_name)
 
 
 def labels(*names):
@@ -52,11 +52,12 @@ class DailyStaminaTests(unittest.TestCase):
         config = self.task.config_type["宝石棱镜战种类"]["sub_configs"]
         self.assertEqual(config["阿拉克尼巨蛛A（亚历山大石）"], ["巨蛛等级"])
 
-    def test_detail_rows_match_only_same_row_at_4k(self):
+    def test_prism_page_rows_at_4k(self):
         boxes = [SimpleNamespace(name=name, y=y * 3 - 30, height=60) for name, y in [
-            ("详情", 209), ("[幻影]掩面死神Ο：等级11", 297), ("推荐战力", 334),
-            ("详情", 317), ("[幻影]掩面死神O：等级12", 405), ("详情", 534)]]
-        self.assertEqual(detail_rows(boxes, Viewport(3840, 2160)), {"掩面死神O等级11": 317})
+            ("[幻影]掩面死神Ο", 297), ("Lv.12", 405), ("Lv.11", 700)]]
+        vp = Viewport(3840, 2160)
+        self.assertEqual(prism_rows_by_name(boxes, vp, True), {"等级12": 405})
+        self.assertEqual(prism_rows_by_name(boxes, vp)["掩面死神O"], 297)
 
     def test_interrupted_prism_scroll_leaves_without_starting(self):
         task = self.task
@@ -69,7 +70,7 @@ class DailyStaminaTests(unittest.TestCase):
         task.start_skip = Mock()
         task.leave_training_prism = Mock()
         task.read = Mock()
-        with patch("daily_stamina.detail_rows", return_value={"群山重锤": 300}):
+        with patch("daily_stamina.prism_rows_by_name", return_value={"群山重锤": 300}):
             task.config["宝石棱镜战种类"] = "阿拉克尼巨蛛A（亚历山大石）"
             task.skip_prism(GEM_PRISM)
         task.drag_vertical.assert_called_once()
@@ -81,16 +82,14 @@ class DailyStaminaTests(unittest.TestCase):
         task.config = {**task.default_config, "消耗类型": GEM_PRISM, "再次挑战": True}
         task.on_home = Mock(return_value=True)
         task.select_prism_row = Mock()
-        task.start_skip = Mock(return_value=True)
-        task.confirm_multiplier = Mock()
         task.finish_skip = Mock(return_value=True)
         task.leave_training_prism = Mock()
-        task.text_at.side_effect = ["宝石棱镜战", "宝石棱镜战", "[幻影]群山重锤：等级13", "跳过"]
+        task.prism_ready = Mock(return_value=True)
+        detail = "[幻影]群山重锤：等级13"
+        task.text_at.side_effect = ["宝石棱镜战", detail, "体力", "已选择", "5", "×5", "体力", "已选择", detail]
         task.run_task()
-        self.assertEqual([c.args[2] for c in task.select_prism_row.call_args_list],
-                         ["群山重锤", "群山重锤等级13"])
-        task.start_skip.assert_called_once_with(931, 578)
-        task.confirm_multiplier.assert_called_once_with("体力")
+        self.assertEqual([c.args[2] for c in task.select_prism_row.call_args_list], ["群山重锤", "等级13"])
+        self.assertEqual(task.tap.call_args_list[-2:], [call(1210, 519), call(1109, 630)])
         task.finish_skip.assert_called_once_with()
         task.leave_training_prism.assert_called_once()
 
@@ -101,7 +100,7 @@ class DailyStaminaTests(unittest.TestCase):
         task.select_prism_row = Mock()
         task.start_skip = Mock()
         for level, button in [(9, "跳过"), (10, "战斗")]:
-            task.text_at.side_effect = ["棱镜战", "棱镜战", f"[幻影]深渊重锤：等级{level}", button]
+            task.text_at.side_effect = ["棱镜战", f"[幻影]深渊重锤：等级{level}", "CLEAR", button]
             with self.assertRaisesRegex(RuntimeError, "跳过按钮"):
                 task.run_task()
         task.start_skip.assert_not_called()
@@ -452,23 +451,22 @@ class DailyStaminaTests(unittest.TestCase):
         task.log_info = Mock()
         task.leave_prism = Mock()
         button = SimpleNamespace(name="活动棱镜战", x=1950, y=1860, width=360, height=60)
-        rows = [SimpleNamespace(name="难度：XV")] + [
-            SimpleNamespace(name="clear", y=3*y, height=54) for y in markers]
-        task.read = Mock(side_effect=[[button], rows, rows])
+        rows = [SimpleNamespace(name="难度：XV", y=3*y, height=54) for y in markers]
+        task.read = Mock(side_effect=[[button], rows])
+        task.sleep = Mock()
         return ["活动", "讨伐列表", "开放中还剩4天", "棱镜战"]
 
     def test_event_uses_lowest_clear_and_normal_stamina_only(self):
         task = self.task
         task.text_at.side_effect = self.prepare_prism([543, 163, 416]) + [
-            "确定要挑战棱镜战吗？", "跳过", "请选择要使用的道具", "体力", "5", "", "已选择",
-            "体力", "OK"] + ["奖励倍率", "体力", "OK"] * 2 + [
-            "消耗数5", "×5", "跳过", "一键自动编队", "", "获得了以下奖励", "OK", "", "", "棱镜战"]
+            "难度XV", "难度XIV", "难度XIV", "体力", "已选择", "5", "×5", "体力", "已选择", "难度XIV"]
+        task.prism_ready = Mock(side_effect=[False, True, True])
+        task.finish_skip = Mock(return_value=True)
         task.run()
         task.precise_click.assert_called_once_with(2130, 1890)
         self.assertEqual(task.tap.call_args_list, [
-            call(724, 630), call(250, 345), call(1178, 600), call(931, 578),
-            call(979, 350), call(824, 584), call(977, 512), call(802, 618),
-            call(640, 660), call(640, 612)])
+            call(681, 584), call(250, 345), call(155, 552), call(155, 425),
+            call(1210, 519), call(1109, 630)])
         task.leave_prism.assert_called_once()
 
     def test_leave_prism_verifies_home_after_event_list(self):
@@ -507,25 +505,22 @@ class DailyStaminaTests(unittest.TestCase):
 
     def test_event_no_clear_leaves_list(self):
         task = self.task
-        task.text_at.side_effect = self.prepare_prism([])
+        task.text_at.side_effect = self.prepare_prism([543, 163]) + ["难度XV", "", "难度S", ""]
         task.run()
         task.leave_prism.assert_called_once()
-        self.assertEqual(task.tap.call_args_list, [call(724, 630), call(250, 345)])
+        self.assertEqual(task.tap.call_args_list, [call(681, 584), call(250, 345), call(155, 552), call(155, 172)])
 
-    def test_event_zero_cancels_both_dialogs(self):
+    def test_event_zero_stops_before_skip(self):
         task = self.task
-        task.text_at.side_effect = self.prepare_prism([543]) + [
-            "挑战棱镜战", "跳过", "选择要使用的道具", "体力", "0", "取消", "挑战棱镜战", "取消"]
-        task.run()
-        task.leave_prism.assert_called_once()
-        self.assertEqual(task.tap.call_args_list[4:], [call(452, 582), call(340, 578)])
+        task.text_at.side_effect = ["体力", "已选择", "0"]
+        task.log_info = Mock()
+        self.assertTrue(task.skip_selected_prism(lambda: True))
+        task.tap.assert_not_called()
 
     def test_event_never_uses_battle_button(self):
-        task = self.task
-        task.text_at.side_effect = self.prepare_prism([543]) + ["挑战棱镜战", "战斗"]
-        with self.assertRaisesRegex(RuntimeError, "跳过按钮"):
-            task.run()
-        self.assertEqual(task.tap.call_args_list[-1], call(1178, 600))
+        self.task.text_at.side_effect = ["CLEAR", "战斗"]
+        self.assertFalse(self.task.prism_ready())
+        self.task.tap.assert_not_called()
 
     def prepare_dungeon(self):
         task = self.task

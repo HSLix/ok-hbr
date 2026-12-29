@@ -55,15 +55,15 @@ class MissionRewardTask(RewardTask):
 
     def run_task(self):
         self.require(self.on_home, "未识别到主页，未操作")
-        if not has_dot(self.frame, *HOME_DOT):
+        if not (has_dot(self.frame, *HOME_DOT) or has_dot(self.frame, 430, 606, 5)):
             self.log_info("主页任务无提示点，跳过领取")
             return
         self.tap(393, 645)
-        self.require(lambda: self.selected(DAILY), "等待进入日常任务超时", timeout=ENTRY_TIMEOUT)
+        self.require(self.mission_page, "等待进入任务页超时", timeout=ENTRY_TIMEOUT)
         for name, (center, dot) in TABS.items():
             if not has_dot(self.frame, *dot):
                 continue
-            if name != DAILY:
+            if name != DAILY or not self.selected(DAILY):
                 self.tap(*center)
             self.claim(name)
             if name == MONTHLY:

@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 import win32con
 
-from daily_stamina import OrbTask, detail_rows
+from daily_stamina import OrbTask, prism_rows_by_name
 from home import HomeTask
 from game_window import GameWindows
 from viewport import Viewport
@@ -50,9 +50,8 @@ class ViewportTests(unittest.TestCase):
         self.assertEqual(crop.shape, (600, 600, 3))
         self.assertTrue((crop == 123).all())
         self.assertEqual(vp.inverse(200, 400), (100, 200))
-        boxes = [SimpleNamespace(name="群山重锤", y=540, height=40),
-                 SimpleNamespace(name="详情", y=580, height=40)]
-        self.assertEqual(detail_rows(boxes, vp), {"群山重锤": 300})
+        boxes = [SimpleNamespace(name="群山重锤", y=540, height=40)]
+        self.assertEqual(prism_rows_by_name(boxes, vp), {"群山重锤": 280})
 
     def test_resize_waits_for_fresh_capture(self):
         self.method.width, self.method.height = 2560, 1600

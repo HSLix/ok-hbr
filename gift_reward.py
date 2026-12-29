@@ -1,6 +1,7 @@
 """领取一批礼物，检查礼物箱底部的剩余时间。"""
 
 import re
+from time import monotonic
 
 import numpy as np
 
@@ -47,6 +48,25 @@ class GiftRewardTask(RewardTask):
         return ("统一领取" in title and "礼物" in title
                 and self.text_at(655, 554, 954, 658) == "领取")
 
+    def open_claim_dialog(self):
+        self.tap(1100, 633)
+        retry_at = monotonic() + 2
+        retries = 0
+
+        def confirmed():
+            nonlocal retry_at, retries
+            if self.confirm_dialog():
+                return True
+            if (retries < 3 and monotonic() >= retry_at
+                    and self.gift_page() and highlighted(self.frame, 1020, 633)):
+                retries += 1
+                self.log_info(f"仍在礼物箱，重试一键领取（{retries}/3）")
+                self.tap(1100, 633)
+                retry_at = monotonic() + 2
+            return False
+
+        self.require(confirmed, "未识别到统一领取礼物确认框")
+
     def check_expiry(self):
         thumb = scrollbar(self.frame)
         for _ in range(2):
@@ -72,10 +92,9 @@ class GiftRewardTask(RewardTask):
         self.tap(290, 645)
         self.require(self.gift_page, "等待进入礼物箱超时", timeout=60)
         if highlighted(self.frame, 1020, 633):
-            self.tap(1100, 633)
-            self.require(self.confirm_dialog, "未识别到统一领取礼物确认框")
+            self.open_claim_dialog()
             self.tap(800, 605)
-            ok = self.require(self.reward_ok, "未确认礼物领取成功", timeout=45)
+            ok = self.require(self.reward_ok, "未确认礼物领取成功", timeout=120)
             self.precise_click(ok.x + ok.width//2, ok.y + ok.height//2)
             self.sleep(0.8)
             self.require(self.gift_page, "领取后未返回礼物箱")
