@@ -134,6 +134,12 @@ class HomeTask(BaseTask):
         if prompt or not text.startswith("已领取"):
             return text
 
+    def tutorial_button(self):
+        for box in self.ui_ocr(x=0.8, y=0.87, to_x=1, to_y=1,
+                               target_height=1080, threshold=0.75):
+            if "".join(box.name.split()) == "教程结束":
+                return box.x + box.width // 2, box.y + box.height // 2
+
     def check_dialogs(self, frame=None):
         dismissed = set()
         last_reward = None
@@ -142,6 +148,9 @@ class HomeTask(BaseTask):
             self.check_network()
             limited = self.limited_dialog()
             title = limited or self.reward_notice()
+            tutorial = None if title else self.tutorial_button()
+            if tutorial:
+                title = "教程结束"
             # 奖励切换时可能短暂黑屏，也可能仍显示上一张。等新画面再判断，避免连点。
             if last_reward and not limited and (not title or title == last_reward) and rechecks < 3:
                 rechecks += 1
@@ -152,10 +161,13 @@ class HomeTask(BaseTask):
                 raise RuntimeError(f"弹窗未关闭或连续出现过多：{title}，停止操作")
             else:
                 dismissed.add(title)
-                last_reward = None if limited else title
+                last_reward = None if limited or tutorial else title
                 rechecks = 0
                 self.log_info(f"检测到「{title}」，点击关闭")
-                self.tap(180 if limited else 640, 360)
+                if tutorial:
+                    self.precise_click(*tutorial)
+                else:
+                    self.tap(180 if limited else 640, 360)
                 self.sleep(0.8)
             frame = self.executor.next_frame(time_out=2)
             if frame is None:
@@ -207,21 +219,24 @@ class HomeTask(BaseTask):
                 win32api.SetCursorPos(original)
 
     def drag_vertical(self, x, y, end_y):
+        return self.drag_line(x, y, x, end_y)
+
+    def drag_line(self, x, y, end_x, end_y):
         hwnd = self.executor.interaction.hwnd
         vp = self.viewport
-        x, start = vp.point(x, y)
-        steps = max(1, round(abs(end_y - y) / 10))
-        step = (end_y - y) / steps
-        original, cursor = self.acquire_cursor(x, start)
+        start = vp.point(x, y)
+        dx, dy = end_x - x, end_y - y
+        steps = max(1, round(max(abs(dx), abs(dy)) / 10))
+        original, cursor = self.acquire_cursor(*start)
         try:
-            self.mouse_down(x, start)
+            self.mouse_down(*start)
             try:
                 time.sleep(0.1)
-                for _ in range(steps):
+                for i in range(1, steps + 1):
                     if win32gui.GetCursorPos() != cursor:
                         return False
-                    y += step
-                    cursor = win32gui.ClientToScreen(hwnd, (x, vp.point(0, y)[1]))
+                    point = vp.point(x + dx * i / steps, y + dy * i / steps)
+                    cursor = win32gui.ClientToScreen(hwnd, point)
                     win32api.SetCursorPos(cursor)
                     time.sleep(0.015)
                 time.sleep(0.15)

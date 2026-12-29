@@ -44,6 +44,7 @@ config = {
         ["daily_draw", "DailyDrawTask"],
         ["daily_stamina", "DailyStaminaTask"],
         ["daily_stamina", "RepeatOrbTask"],
+        ["dream_spiral", "DreamSpiralTask"],
         ["encounter", "EncounterTask"],
         ["mission_reward", "MissionRewardTask"],
         ["gift_reward", "GiftRewardTask"],

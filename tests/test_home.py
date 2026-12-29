@@ -63,11 +63,28 @@ class LimitedDialogTests(unittest.TestCase):
         self.task.log_info = Mock()
         self.task.check_network = Mock()
 
+    def test_tutorial_clicks_ocr_center_once(self):
+        self.task.executor.method.width = 3840
+        self.task.executor.method.height = 2160
+        button = label("教程 结束", 3348, 256, 88)
+        button.y = 1975
+        self.task.ocr.side_effect = [[], [], [button], [], [], [label("教程结束后")]]
+        self.assertTrue(self.task.wait_for_screen(lambda: True))
+        self.assertEqual(self.task.ocr.call_args.kwargs["x"], 0.8)
+        self.assertEqual(self.task.ocr.call_args.kwargs["y"], 0.87)
+        self.task.precise_click.assert_called_once_with(3476, 2019)
+
+    def test_stuck_tutorial_is_not_clicked_twice(self):
+        self.task.ocr.return_value = [label("教程结束", 1120, 80)]
+        with self.assertRaisesRegex(RuntimeError, "未关闭"):
+            self.task.check_dialogs()
+        self.task.precise_click.assert_called_once()
+
     def test_multiple_dialogs_before_page_check(self):
         self.task.ocr.side_effect = [
             [label("限时商店")],
             [label("活 动", 640, 110), label("限 时", 530, 110)],
-            [], [],
+            [], [], [],
         ]
         condition = Mock(return_value="home")
         self.assertEqual(self.task.wait_for_screen(condition), "home")
@@ -101,7 +118,7 @@ class LimitedDialogTests(unittest.TestCase):
             self.task.check_dialogs(self.frame)
 
     def test_returns_fresh_frame_for_hourglass_sampling(self):
-        self.task.ocr.side_effect = [[label("限时礼包")], [], []]
+        self.task.ocr.side_effect = [[label("限时礼包")], [], [], []]
         fresh = self.frame.copy()
         self.task.executor.next_frame.return_value = fresh
         self.assertIs(self.task.check_dialogs(self.frame), fresh)
@@ -110,10 +127,10 @@ class LimitedDialogTests(unittest.TestCase):
         self.task.ocr.side_effect = [
             [], [label("高昂感质", 620, 130), label("已 获 取", 530, 90)],
             [], [label("已获取高昂感质")],
-            [], [],
+            [], [], [],
             [], [label("已获取玩家Rank经验")],
             [], [label("已获得体力石")],
-        ] + [[], []] * 4
+        ] + [[], [], []] * 4
         self.assertTrue(self.task.wait_for_screen(lambda: True))
         self.assertEqual(self.task.precise_click.call_args_list, [call(640, 360)] * 3)
 
@@ -133,6 +150,6 @@ class LimitedDialogTests(unittest.TestCase):
     def test_claimed_with_continue_prompt(self):
         prompt = label("点击画面继续")
         prompt.y = 490
-        self.task.ocr.side_effect = [[], [label("已领取奖励"), prompt]] + [[], []] * 4
+        self.task.ocr.side_effect = [[], [label("已领取奖励"), prompt]] + [[], [], []] * 4
         self.task.check_dialogs()
         self.task.precise_click.assert_called_once_with(640, 360)

@@ -1,4 +1,5 @@
 import unittest
+from itertools import chain, repeat
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -184,10 +185,10 @@ class TitleEntryTests(unittest.TestCase):
 
     def test_disconnect_waits_for_title_before_reentering(self):
         self.task.precise_click = Mock()
-        self.task.ocr.side_effect = iter([
+        self.task.ocr.side_effect = chain([
             [SimpleNamespace(name="连接不到网络")],
             [SimpleNamespace(x=600, y=530, width=80, height=40)],
-        ] + [[] for _ in range(150)])
+        ], repeat([]))
         self.task.has_notice = lambda: self.now == 6
         self.task.has_now_loading = lambda: self.now < 3 or 7 <= self.now < 9
         self.task.reached_home = lambda: self.now >= 13
@@ -205,7 +206,7 @@ class TitleEntryTests(unittest.TestCase):
         game = process.return_value
         game.name.return_value = "HeavenBurnsRed.exe"
         self.task.ocr.side_effect = [
-            [SimpleNamespace(name=s) for s in ("发生未知", "错 误。")], [], [], []
+            [SimpleNamespace(name=s) for s in ("发生未知", "错 误。")], [], [], [], []
         ]
         self.task.reached_home = Mock(return_value=True)
         self.task.precise_click = Mock()

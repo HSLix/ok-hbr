@@ -77,6 +77,9 @@ def visible_cards(boxes):
 
 
 class BattleTask(HomeTask):
+    REQUIRE_MAXIMUM = False
+    TICKET_LABEL = "光球BOSS入场券"
+
     def text_at(self, *region):
         return normalize("".join(b.name for b in sorted(self.read(*region), key=lambda b: b.x)))
 
@@ -87,8 +90,85 @@ class BattleTask(HomeTask):
         return result
 
 
+    def open_dungeon(self, kind):
+        self.tap(911, 640)
+        self.require(lambda: self.text_at(867, 303, 985, 348) == "废域", "未找到废域入口")
+        self.tap(915, 327)
+        self.require(lambda: self.text_at(90, 12, 188, 54) == "废域", "未进入废域")
+
+        def categories():
+            return {normalize(b.name).replace("強", "强"): b for b in self.read(0, 180, 1280, 290)}
+
+        # 上次停留在更右侧的废域时，先向左翻回目标分类。
+        for _ in range(5):
+            cards = self.require(categories, "未识别到废域分类")
+            if kind in cards:
+                box = cards[kind]
+                self.precise_click(box.x + box.width // 2, self.viewport.point(0, 330)[1])
+                return
+            if "强化回廊" in cards:
+                break
+            self.tap(395, 325)
+            self.require(lambda: categories().keys() != cards.keys(), "废域分类未切换", 5)
+        raise RuntimeError(f"未找到{kind}")
+
+    def confirm_stamina(self, source="体力"):
+        x = ITEM_X[source]
+        label = self.TICKET_LABEL if source == "入场券" else source
+
+        def item_visible():
+            return self.text_at(x - 95, 382, x + 95, 423) == label
+
+        def selected():
+            return self.text_at(x - 60, 262, x + 63, 309) == "已选择"
+
+        self.require(item_visible, f"未找到{source}")
+        amount = self.text_at(x - 9, 418, x + 61, 457)
+        if not amount.isdecimal():
+            raise RuntimeError(f"无法识别{source}数量，停止挑战")
+        amount = int(amount)
+        self.normal_stamina = amount if source == "体力" else None
+        if amount == 0:
+            if source != "体力":
+                raise RuntimeError(f"{source}不足，停止挑战")
+            self.log_info("普通体力为零，跳过本次任务")
+            self.require(lambda: self.text_at(349, 548, 554, 618) == "取消", "未找到道具窗口取消按钮")
+            self.tap(452, 582)
+            return False
+        if not selected():
+            self.tap(x, 350)
+        self.require(lambda: selected() and item_visible()
+                     and self.text_at(720, 548, 921, 618) == "OK", f"未确认已选择{source}")
+        self.tap(824, 584)
+        return True
+
+    def at_maximum(self, dy=0):
+        # 达到上限时右侧双箭头由紫色变灰。取按钮内部，避开边框。
+        frame = self.frame
+        button = Viewport.from_frame(frame).crop(frame, 959, 494 + dy, 995, 531 + dy)
+        return 75 < button.mean() < 165 and (np.ptp(button, axis=2) < 15).mean() > 0.85
+
+    def multiplier_dialog(self, source):
+        # 兼容废域与光球的纵向偏移，避开上方掉落道具的数量。
+        label = self.TICKET_LABEL if source == "入场券" else source
+        return (self.text_at(455, 451, 628, 552) == "奖励倍率"
+                and self.text_at(298, 376, 600, 454) == label
+                and self.text_at(708, 578, 898, 659) == "OK")
+
+    def matched_cost(self, source, dy=0):
+        if not self.multiplier_dialog(source) or (self.REQUIRE_MAXIMUM and not self.at_maximum(dy)):
+            return None
+        cost = re.fullmatch(r"消耗数([1-9]\d*)", self.text_at(611, 376, 738, 454))
+        multiplier = self.text_at(660, 450, 773, 552)
+        if cost and multiplier in ("×" + cost[1], "X" + cost[1]):
+            return int(cost[1])
+
+    def team_visible(self):
+        return (self.text_at(545, 626, 737, 695) == "出击"
+                and "自动编队" in self.text_at(560, 116, 734, 164))
+
+
 class OrbTask(BattleTask):
-    REQUIRE_MAXIMUM = False
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -168,36 +248,6 @@ class OrbTask(BattleTask):
             self.require(lambda: dialog() == "items", "未进入道具选择窗口")
         return self.confirm_stamina(source)
 
-    def confirm_stamina(self, source="体力"):
-        x = ITEM_X[source]
-        label = "光球BOSS入场券" if source == "入场券" else source
-
-        def item_visible():
-            return self.text_at(x - 95, 382, x + 95, 423) == label
-
-        def selected():
-            return self.text_at(x - 60, 262, x + 63, 309) == "已选择"
-
-        self.require(item_visible, f"未找到{source}")
-        amount = self.text_at(x - 9, 418, x + 61, 457)
-        if not amount.isdecimal():
-            raise RuntimeError(f"无法识别{source}数量，停止挑战")
-        amount = int(amount)
-        self.normal_stamina = amount if source == "体力" else None
-        if amount == 0:
-            if source != "体力":
-                raise RuntimeError(f"{source}不足，停止挑战")
-            self.log_info("普通体力为零，跳过日常体力消耗及全部追加挑战")
-            self.require(lambda: self.text_at(349, 548, 554, 618) == "取消", "未找到道具窗口取消按钮")
-            self.tap(452, 582)
-            return False
-        if not selected():
-            self.tap(x, 350)
-        self.require(lambda: selected() and item_visible()
-                     and self.text_at(720, 548, 921, 618) == "OK", f"未确认已选择{source}")
-        self.tap(824, 584)
-        return True
-
     def return_home(self, orb, target):
         def orb_page():
             if self.read_level(orb) == target:
@@ -221,27 +271,6 @@ class OrbTask(BattleTask):
         self.tap(52, 50)
         self.require(self.on_home, "未返回主页")
 
-    def at_maximum(self, dy=0):
-        # 达到上限时右侧双箭头由紫色变灰。取按钮内部，避开边框。
-        frame = self.frame
-        button = Viewport.from_frame(frame).crop(frame, 959, 494 + dy, 995, 531 + dy)
-        return 75 < button.mean() < 165 and (np.ptp(button, axis=2) < 15).mean() > 0.85
-
-    def multiplier_dialog(self, source):
-        # 兼容废域与光球的纵向偏移，避开上方掉落道具的数量。
-        label = "光球BOSS入场券" if source == "入场券" else source
-        return (self.text_at(455, 451, 628, 552) == "奖励倍率"
-                and self.text_at(298, 376, 600, 454) == label
-                and self.text_at(708, 578, 898, 659) == "OK")
-
-    def matched_cost(self, source, dy=0):
-        if not self.multiplier_dialog(source) or (self.REQUIRE_MAXIMUM and not self.at_maximum(dy)):
-            return None
-        cost = re.fullmatch(r"消耗数([1-9]\d*)", self.text_at(611, 376, 738, 454))
-        multiplier = self.text_at(660, 450, 773, 552)
-        if cost and multiplier in ("×" + cost[1], "X" + cost[1]):
-            return int(cost[1])
-
     def confirm_multiplier(self, source="体力", dy=0):
         self.require(lambda: self.multiplier_dialog(source), f"未识别到{source}奖励倍率窗口")
         single = source == "体力" and self.normal_stamina == 1
@@ -254,10 +283,6 @@ class OrbTask(BattleTask):
             raise RuntimeError(f"{source}消耗数 {cost} 超过单次上限 {RETRY_LIMIT}，未确认")
         self.tap(802, 618)
         self.log_info(f"已确认奖励倍率 ×{cost}，本次选择消耗 {source} ×{cost}")
-
-    def team_visible(self):
-        return (self.text_at(545, 626, 737, 695) == "出击"
-                and "自动编队" in self.text_at(560, 116, 734, 164))
 
     def deploy(self):
         self.require(self.team_visible, "未进入队伍页或未识别到出击按钮", 20)
@@ -380,28 +405,6 @@ class DailyStaminaTask(OrbTask):
             "再次挑战次数": {"min": 1},
             "消耗源": {"options": list(RETRY_SOURCES)},
         })
-
-    def open_dungeon(self, kind):
-        self.tap(911, 640)
-        self.require(lambda: self.text_at(867, 303, 985, 348) == "废域", "未找到废域入口")
-        self.tap(915, 327)
-        self.require(lambda: self.text_at(90, 12, 188, 54) == "废域", "未进入废域")
-
-        def categories():
-            return {normalize(b.name).replace("強", "强"): b for b in self.read(0, 180, 1280, 290)}
-
-        # 上次停留在更右侧的废域时，先向左翻回目标分类。
-        for _ in range(5):
-            cards = self.require(categories, "未识别到废域分类")
-            if kind in cards:
-                box = cards[kind]
-                self.precise_click(box.x + box.width // 2, self.viewport.point(0, 330)[1])
-                return
-            if "强化回廊" in cards:
-                break
-            self.tap(395, 325)
-            self.require(lambda: categories().keys() != cards.keys(), "废域分类未切换", 5)
-        raise RuntimeError(f"未找到{kind}")
 
     def select_hall(self, target):
         self.require(lambda: self.text_at(90, 12, 235, 54) == "选择废域", "未进入强化回廊")
@@ -679,7 +682,7 @@ class DailyStaminaTask(OrbTask):
         stamina = self.ui_ocr(x=851 / 1280, y=34 / 720, to_x=873 / 1280, to_y=58 / 720,
                            det=False, threshold=0.95)
         if len(stamina) == 1 and stamina[0].name.strip() == "0":
-            self.log_info("主页普通体力为零，跳过日常体力消耗及全部追加挑战")
+            self.log_info("主页普通体力为零，跳过本次任务")
             return
         mode = self.config.get("消耗类型", "光球")
         if mode == DUNGEON:
