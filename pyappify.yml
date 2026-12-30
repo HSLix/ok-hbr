@@ -1,2 +1,9 @@
 name: ok-hbr
 icon: oitama.ico
+update:
+  sources:
+    - type: github
+      repo: HSLix/ok-hbr
+    - type: mirrorchyan
+      rid: ok-hbr
+      os: win
