@@ -32,6 +32,7 @@ with Path(__file__).resolve().with_name("pyproject.toml").open("rb") as project_
 
 config = {
     "version": PROJECT_VERSION,
+    "mirrorchyan_rid": "ok-hbr",
     "gui_title": "ok-hbr",
     "links": {
         "default": {
