@@ -432,6 +432,42 @@ class RestStopTests(unittest.TestCase):
                 screen.run_road_battle.assert_not_called()
                 self.assertEqual(task.tap.call_args_list, [] if auto == "AUTOON" else [call(494, 42)])
 
+    def test_rest_retries_until_screen_changes(self):
+        task = Mock()
+        task.wait_for_screen.side_effect = lambda fn, **kw: fn()
+        screen = CardScreen(task)
+        screen.rest_stop = Mock(side_effect=[True, True, True, False])
+        screen.text = Mock(side_effect=["能量回复+5", "能量恢复+5"])
+        screen.recover_energy()
+        self.assertEqual(task.tap.call_args_list, [call(633, 257)] * 2)
+        self.assertEqual(screen.text.call_count, 2)
+
+    def test_rest_stops_after_five_attempts(self):
+        task = Mock()
+        task.wait_for_screen.return_value = False
+        screen = CardScreen(task)
+        screen.rest_stop = Mock(return_value=True)
+        screen.text = Mock(return_value="能量恢复")
+        with self.assertRaisesRegex(RuntimeError, "仍停留"):
+            screen.recover_energy()
+        self.assertEqual(task.tap.call_args_list, [call(633, 257)] * 5)
+        self.assertEqual([c.kwargs["time_out"] for c in task.wait_for_screen.call_args_list], [3] * 5)
+
+    def test_rest_retry_checks_page_and_option_again(self):
+        for still_resting in (True, False):
+            with self.subTest(still_resting=still_resting):
+                task = Mock()
+                task.wait_for_screen.return_value = False
+                screen = CardScreen(task)
+                screen.rest_stop = Mock(side_effect=[True, still_resting])
+                screen.text = Mock(side_effect=["能量恢复", "DP全回复"])
+                if still_resting:
+                    with self.assertRaisesRegex(RuntimeError, "能量恢复"):
+                        screen.recover_energy()
+                else:
+                    screen.recover_energy()
+                task.tap.assert_called_once_with(633, 257)
+
     def test_wrong_rest_option_is_not_clicked(self):
         screen = CardScreen(Mock())
         screen.text = Mock(side_effect=["休息目标地点", "DP全回复"])

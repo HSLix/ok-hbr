@@ -413,11 +413,18 @@ class CardScreen:
         raise RuntimeError("战后继续提示持续出现，停止点击")
 
     def recover_energy(self):
-        if not self.rest_stop() or not self.text(535, 219, 885, 295).startswith(("能量回复", "能量恢复")):
-            raise RuntimeError("未确认休息目标地点的能量恢复选项")
-        self.t.log_info("休息目标地点：能量恢复")
-        self.t.tap(633, 257)
-        self.t.require(lambda: not self.rest_stop(), "选择能量恢复后仍停留在休息目标地点")
+        for attempt in range(1, 6):
+            if not self.rest_stop():
+                if attempt > 1:
+                    return
+                raise RuntimeError("未确认休息目标地点")
+            if not self.text(535, 219, 885, 295).startswith(("能量回复", "能量恢复")):
+                raise RuntimeError("未确认休息目标地点的能量恢复选项")
+            self.t.log_info(f"休息目标地点：能量恢复，第 {attempt} 次尝试")
+            self.t.tap(633, 257)
+            if self.t.wait_for_screen(lambda: not self.rest_stop(), time_out=3, settle_time=0):
+                return
+        raise RuntimeError("尝试选择能量恢复 5 次后仍停留在休息目标地点")
 
     def battle_auto_state(self):
         state = self.text(185, 15, 315, 69).replace("0", "O")
