@@ -1,0 +1,221 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, call, patch
+
+from battle_plan import Axis, Move, Step, parse_axis
+from app_notifications import REMINDER_TITLE
+from battle_player import BattleError, BattlePlayer, compile_axis, skill_distance
+from dream_spiral_cards import CardScreen
+from viewport import Viewport
+
+
+TEAM = tuple((name, name, str(i)) for i, name in enumerate("甲乙丙丁戊己", 1))
+EMPTY = Move("", "", "", None)
+
+
+def axis_with_od(after):
+    action = dict(style="乙", selectedTab=1, skill="普攻")
+    return parse_axis(dict(
+        version="1.0", char={"1": {sid: dict(character=r, style=s, style_id=sid)
+                                   for r, s, sid in TEAM}},
+        turns=[dict(turn="T1", od="OD3"), dict(turn="T1", od="OD3/Bonus1")],
+        skills=[[action if after else {}, {}, {}], [action, {}, {}]]))
+
+
+class PlayerTests(unittest.TestCase):
+    def test_maki_missing_first_stroke(self):
+        task = Mock()
+        task.viewport.inverse.side_effect = lambda x, y: (x, y)
+        title = SimpleNamespace(name="手好牌", x=468, y=281)
+        task.read.return_value = [title, SimpleNamespace(name="一手好牌", x=447, y=314)]
+        player = BattlePlayer(task)
+        self.assertIs(player.find_skill("一手好牌"), title)
+        exact = SimpleNamespace(name="一手好牌", x=468, y=157)
+        task.read.return_value.append(exact)
+        self.assertIs(player.find_skill("一手好牌"), exact)
+        exact.name = "一手好排"
+        with self.assertRaises(BattleError):
+            player.find_skill("一手好牌")
+
+    def test_skill_ocr_tolerance(self):
+        self.assertEqual(skill_distance("油门全开", "油门全升", set()), 1)
+        self.assertEqual(skill_distance("霸道妄执我突迈进", "霸道执我突卖进", set()), 2)
+        self.assertIsNone(skill_distance("依存", "依在", set()))
+        self.assertIsNone(skill_distance("油门全开", "油问全升", set()))
+        self.assertIsNone(skill_distance("油门全开+", "油门全开", set()))
+        self.assertIsNone(skill_distance("油门全开", "油门全升", {"油门全升"}))
+        self.assertIsNone(skill_distance("油门全开", "油门全升", {"油门全关"}))
+
+    def setUp(self):
+        self.task = Mock()
+        self.task.spiral_reward_banner.return_value = None
+        self.task.talent_dialog_visible.return_value = False
+        self.task.crystal_dialog_visible.return_value = False
+        self.task.reward_notice.return_value = None
+        self.task.read.return_value = []
+        self.task.wait_until.side_effect = lambda fn, **kw: fn()
+        self.task.viewport = Viewport(2560, 1440)
+        self.p = BattlePlayer(self.task)
+        self.p.key = Mock()
+        self.p.ready = Mock(return_value=True)
+        self.p.menu = Mock(return_value=True)
+
+    def test_select_retries_once_after_animation(self):
+        self.p.menu.side_effect = [False, False, False, False, False, True]
+        self.p.ready.side_effect = [False, True]
+        def poll(fn, time_out, **kw):
+            return any(fn() for _ in range(1 if time_out == 5 else 4))
+
+        self.task.wait_until.side_effect = poll
+        self.p.select(5)
+        self.assertEqual(self.p.key.call_args_list, [call(5), call(5)])
+        self.assertEqual(self.p.ready.call_count, 2)
+
+    def test_select_late_menu_without_second_key(self):
+        self.p.menu.side_effect = [False, False, True]
+        self.p.select(5)
+        self.p.key.assert_called_once_with(5)
+
+    def test_od_timing_and_bonus(self):
+        for after in (True, False):
+            axis = axis_with_od(after)
+            first, bonus = compile_axis(axis, {})
+            self.assertEqual(first.step.od_label, "后置OD3" if after else "前置OD3")
+            self.assertIsNone(bonus.step.start_od)
+            self.assertEqual(first.swaps, ((2, 1),) if after else ())
+            self.task.text_at.side_effect = ["取消", "BONUS1/3"]
+            self.p.key.reset_mock()
+            self.p.play([first])
+            expected = [call(2), call(1, .55), call("enter", .15)] if after else []
+            self.assertEqual(self.p.key.call_args_list, expected + [call("o"), call(3)])
+            self.assertEqual(self.task.wait_until.call_args.kwargs["time_out"], 120)
+
+    def test_swaps_follow_current_order_and_partial_rows(self):
+        def row(roles):
+            return Step("T1", "", tuple(Move(r, "普攻", "", None) if r != "-" else EMPTY
+                                       for r in roles), True)
+        rows = compile_axis(Axis("", TEAM, (row("丁己丙"), row("--甲"), row("丁戊甲"))), {})
+        self.assertEqual([r.swaps for r in rows], [((4, 1), (6, 2)), ((4, 3),), ((5, 2),)])
+        self.assertEqual(rows[1].skills, ((3, "甲", "普通攻击"),))
+
+    def test_skills_ignore_descriptions_and_click_physical_coordinates(self):
+        def box(y):
+            return SimpleNamespace(x=900, y=y, width=108, height=56, name="依存")
+        self.task.read.side_effect = [[box(636)], [box(564)]]
+        self.p.choose(3, "甲", "依存")
+        self.assertEqual(self.p.key.call_args_list, [call(3), call("down", .28)])
+        self.task.precise_click.assert_called_once_with(954, 592)
+
+    def test_special_actions(self):
+        self.task.text_at.return_value = "鬼神化"
+        self.p.choose(3, "甲", "鬼神化")
+        self.task.tap.assert_called_once_with(633, 54)
+        self.p.choose(2, "乙", "魔界骑兵起动！")
+        self.p.choose(1, "丙", "指挥行动")
+        self.assertEqual(self.p.key.call_args_list, [call(3), call(2), call("alt"), call("enter")])
+
+    def test_early_reward_and_missing_skill_stop_inputs(self):
+        self.p.finished = lambda: "战斗奖励"
+        self.p.ready.return_value = False
+        self.p.play(compile_axis(axis_with_od(True), {}))
+        self.p.key.assert_not_called()
+        self.task.read.return_value = []
+        with self.assertRaises(BattleError):
+            self.p.choose(1, "甲", "不存在")
+        self.task.precise_click.assert_not_called()
+        self.assertNotIn(call("enter"), self.p.key.call_args_list)
+
+    @patch("dream_spiral_cards.BattlePlayer")
+    def test_reward_banner_ends_boss_and_road_plans_without_clicking(self, player):
+        screen = CardScreen(self.task)
+        screen.battle_auto_state = Mock(return_value=None)
+        screen.continue_prompt = Mock(return_value=None)
+        self.task.spiral_reward_banner.return_value = "获得灵巧因子LV.2！"
+        player.return_value.play.side_effect = lambda rows: not player.call_args.args[1]()
+        for road in (False, True):
+            self.assertTrue(screen.play_plan(road=road, expect_victory=True))
+        player.return_value.await_action.assert_not_called()
+        self.task.tap.assert_not_called()
+        self.task.notification.assert_not_called()
+
+    @patch("dream_spiral_cards.BattlePlayer")
+    def test_auto_fallback_only_when_ready(self, player):
+        self.task.config = {"排轴异常处理": "切换至 AUTO FULL"}
+        screen = CardScreen(self.task)
+        screen.continue_prompt = Mock(return_value=None)
+        screen.start_battle_auto = Mock()
+        screen.battle_auto_state = Mock(side_effect=["AUTOOFF", "AUTOON"])
+        self.task.text_at.return_value = ""
+        p = player.return_value
+        p.play.side_effect = BattleError("异常")
+        p.menu.return_value = False
+        p.wait.side_effect = [BattleError("未返回战斗指令界面"), None]
+        screen.play_plan()
+        screen.start_battle_auto.assert_not_called()
+        self.assertEqual(self.task.notification.call_args.kwargs, dict(title=REMINDER_TITLE, tray=True))
+        screen.play_plan()
+        screen.start_battle_auto.assert_called_once()
+        self.task.notification.assert_called_once()
+
+    @patch("dream_spiral_cards.BattlePlayer")
+    def test_plan_exhausted_during_exploration_notifies_without_clicking(self, player):
+        self.task.config = {"排轴异常处理": "通知并等待接管"}
+        screen = CardScreen(self.task)
+        screen.continue_prompt = Mock(return_value=None)
+        player.return_value.await_action.return_value = True
+        screen.play_plan(expect_victory=True)
+        self.task.notification.assert_called_once_with(
+            "梦幻螺旋排轴中断，请手动接管\n排轴已用完，Boss 战仍在继续",
+            title=REMINDER_TITLE, tray=True)
+        self.task.tap.assert_not_called()
+
+    @patch("dream_spiral_cards.BattlePlayer")
+    def test_road_failure_waits_for_end_without_replaying(self, player):
+        for mode in ("通知并等待接管", "切换至 AUTO FULL"):
+            with self.subTest(mode=mode):
+                task = Mock()
+                task.config = {"道中排轴异常处理": mode}
+                task.wait_until.side_effect = lambda fn, **kw: fn() or fn()
+                task.require.side_effect = lambda fn, *args: fn()
+                screen = CardScreen(task)
+                screen.rounds, screen.road_rounds = ["Boss"], ["道中"]
+                screen.battle_auto_state = Mock(side_effect=["AUTOON", "AUTOOFF"])
+                screen.road_finished = Mock(side_effect=[False, False, True])
+                screen.fallback_auto = Mock()
+                player.reset_mock()
+                player.return_value.play.side_effect = BattleError("技能缺失")
+                screen.run_road_battle()
+                task.tap.assert_called_once_with(250, 42)
+                player.return_value.play.assert_called_once_with(["道中"])
+                self.assertEqual(screen.road_finished.call_count, 3)
+                if mode == "通知并等待接管":
+                    screen.fallback_auto.assert_not_called()
+                    self.assertIn("道中", task.notification.call_args.args[0])
+                else:
+                    screen.fallback_auto.assert_called_once()
+                    task.notification.assert_not_called()
+
+    @patch("dream_spiral_cards.BattlePlayer")
+    def test_road_early_victory_resumes_exploration_immediately(self, player):
+        screen = CardScreen(self.task)
+        screen.road_rounds = ["道中"]
+        screen.battle_auto_state = Mock(side_effect=["AUTOOFF", None])
+        screen.continue_prompt = Mock(return_value=None)
+        screen.exploration_auto = Mock(return_value="AUTOON")
+        self.task.require.side_effect = lambda fn, *args: fn()
+        player.return_value.play.side_effect = lambda rows: not screen.road_finished()
+        screen.run_road_battle()
+        player.return_value.await_action.assert_not_called()
+        self.task.wait_until.assert_not_called()
+        self.task.notification.assert_not_called()
+
+    @patch("dream_spiral_cards.BattlePlayer")
+    def test_auto_failure_also_notifies(self, player):
+        self.task.config = {"排轴异常处理": "切换至 AUTO FULL"}
+        screen = CardScreen(self.task)
+        screen.continue_prompt = Mock(return_value=None)
+        screen.battle_auto_state = Mock(return_value="AUTOOFF")
+        screen.start_battle_auto = Mock(side_effect=BattleError("重试失败"))
+        player.return_value.play.side_effect = BattleError("找不到技能")
+        screen.play_plan()
+        self.assertIn("重试失败", self.task.notification.call_args.args[0])

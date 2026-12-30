@@ -16,22 +16,60 @@ class DailyDrawTests(unittest.TestCase):
         self.task = DailyDrawTask(executor=Mock(), app=None)
         self.task.tap = Mock()
 
-    def test_only_available_single_in_same_column(self):
+    def test_only_available_draw_in_same_column(self):
         for count, remaining, expected in [
-            ("抽取1次", "还有1次免费", 808),
-            ("抽取10次", "还有1次免费", None),
+            ("抽取1次", "还有1次免费", (808, 1)),
+            ("抽取10次", "还有1次免费", (808, 10)),
             ("抽取1次", "还有0次免费", None),
         ]:
             labels = {(700, 399): "每日1次免费", (708, 441): count,
                       (708, 365): remaining, (844, 441): "抽取1次"}
             self.task.text_at = lambda x, y, *_: labels.get((x, y), "")
-            self.assertEqual(self.task.free_single(), expected)
+            self.assertEqual(self.task.free_draw(set()), expected)
+            self.assertIsNone(self.task.free_draw({1, 10}))
+
+    def test_both_draws_in_one_run(self):
+        t = self.task
+        t.require = Mock(return_value=Mock(x=1, y=1, width=2, height=2))
+        t.precise_click = Mock()
+        t.wait_for_screen = Mock(side_effect=lambda check, **kw: check())
+        t.result = Mock(return_value=True)
+        t.sleep = Mock()
+        t.card = Mock(side_effect=[np.zeros(1), np.ones(1) * 100])
+        pools = [{808: 1}, {944: 10}]
+        def text(x, y, *_):
+            count = pools[t.card.call_count // 2].get(x + (108 if y == 399 else 100))
+            if count:
+                return {365: "还有1次免费", 399: "每日1次免费", 441: f"抽取{count}次"}[y]
+        t.text_at = text
+        t.read = Mock(side_effect=[[SimpleNamespace(name=label)] for n, button in
+                                   [(1, "单抽"), (10, "10连抽")] for label in
+                                   (f"是否使用0个晶石购买0GP，并进行{n}次扭蛋？", "取消", button)])
+        t.run_task()
+        self.assertEqual([c.args for c in t.tap.call_args_list],
+                         [(808, 440), (800, 548), (866, 601), (944, 440), (800, 548), (52, 52)])
+        self.assertEqual(t.result.call_count, 2)
 
     def test_paid_confirmation_cancelled(self):
         self.task.read = Mock(side_effect=[[SimpleNamespace(name=label)] for label in (
             "是否使用300个晶石购买300GP，并进行1次扭蛋？", "取消", "1连抽")])
-        self.assertEqual(self.task.handle_login_lottery(1), "cancelled")
+        self.assertEqual(self.task.confirm_draw(1), "cancelled")
         self.task.tap.assert_called_once_with(480, 548)
+
+    def test_ten_requires_zero_cost_and_matching_count(self):
+        for gp, count in [(3000, 10), (0, 1)]:
+            self.task.tap.reset_mock()
+            self.task.read = Mock(side_effect=[[SimpleNamespace(name=label)] for label in (
+                f"是否使用0个晶石购买{gp}GP，并进行{count}次扭蛋？", "取消", "10连抽")])
+            self.assertEqual(self.task.confirm_draw(10), "cancelled")
+            self.task.tap.assert_called_once_with(480, 548)
+
+    def test_animation_skip_is_not_a_result(self):
+        self.task.sleep = Mock()
+        self.task.text_at = Mock(return_value="SKIP")
+        for _ in range(2):
+            self.assertFalse(self.task.result())
+        self.assertEqual(self.task.tap.call_count, 2)
 
     def test_both_results_in_final_preview(self):
         with TemporaryDirectory() as folder, patch("app_notifications.LOTTERY_DIR", Path(folder)):
@@ -39,7 +77,7 @@ class DailyDrawTests(unittest.TestCase):
                 SimpleNamespace(name="扭蛋结果" if x == 50 else "OK")])
             for value in (0, 255):
                 self.task.executor.frame = np.full((720, 1280, 3), value, np.uint8)
-                self.assertEqual(self.task.handle_login_lottery(skip=True), "result")
+                self.assertTrue(self.task.dismiss_lottery_result(self.task.lottery_labels(50, 5, 250, 86)))
             message = f"扭蛋结果：{self.task.info[LOTTERY_RESULT]}"
             self.assertEqual(len(list(Path(folder).glob("*.png"))), 2)
             path = reminder_image(message)

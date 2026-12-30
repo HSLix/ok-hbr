@@ -35,6 +35,7 @@ config = {
     "gui_title": "ok-hbr",
     "gui_icon": str(Path(__file__).resolve().with_name("oitama.ico")),
     "my_app": ["app_notifications", "HbrApp"],
+    "custom_tabs": [["battle_plan_tab", "BattlePlanTab"]],
     "game_name": "炽焰天穹",
     "ocr": {"default": {"lib": "onnxocr", "params": {"use_npu": False}}},
     "onetime_tasks": [

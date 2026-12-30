@@ -63,48 +63,17 @@ class LotteryMixin:
             self.notification(f"{LOTTERY_RESULT}：{image}", title=REMINDER_TITLE, tray=True)
         return result
 
-    def handle_login_lottery(self, pending=None, skip=False):
-        def labels(*region):
-            return ["".join(box.name.split()) for box in self.read(*region)]
-
-        if pending:
-            prompt = "".join(labels(325, 165, 955, 225))
-            cancel = labels(315, 490, 630, 600)
-            if cancel != ["取消"] or "扭蛋" not in prompt:
-                return None
-            confirm = labels(650, 490, 955, 600)
-            choices = [f"{pending}连抽", f"抽取{pending}次"]
-            if pending == 1:
-                choices.append("单抽")
-            if (re.fullmatch(rf"是否使用0个晶石购买0GP[，,]并进行{pending}次扭蛋[？?]?", prompt)
-                    and len(confirm) == 1 and confirm[0] in choices):
-                self.log_info(f"确认 0 晶石、0 GP，免费抽取 {pending} 次")
-                self.tap(800, 548)
-                return "confirmed"
-            self.tap(480, 548)
-            return "cancelled"
-        title = labels(50, 5, 250, 86)
-        if "扭蛋结果" in title and labels(480, 571, 800, 675) == ["OK"]:
+    def dismiss_lottery_result(self, title):
+        if "扭蛋结果" in title and self.lottery_labels(480, 571, 800, 675) == ["OK"]:
             name = save_lottery_result(self.frame)
             previous = self.info.get(LOTTERY_RESULT)
             self.info_set(LOTTERY_RESULT, f"{previous}\n{LOTTERY_RESULT}：{name}" if previous else name)
             self.tap(640, 624)
-            return "result"
-        if "扭蛋" not in title or "SKIP" not in labels(1110, 15, 1250, 80):
-            return None
-        remaining = labels(815, 361, 1055, 405)
-        button = labels(818, 396, 1065, 495)
-        # 只认按钮和紧邻的剩余次数，活动宣传中的免费次数不代表本次免费。
-        if (not skip and len(remaining) == 1 and re.fullmatch(r"还有[1-9]\d*次免费", remaining[0])
-                and len(button) == 2 and re.fullmatch(r"(?:每日[1-9]\d*次)?免费", button[0])
-                and re.fullmatch(r"抽取[1-9]\d*次", button[1])):
-            self.log_info(f"登录扭蛋：{remaining[0]}，{button[1]}")
-            self.tap(944, 462)
-            return int(button[1][2:-1])
-        else:
-            self.log_info("未确认本次扭蛋免费，点击 SKIP")
-            self.tap(1184, 46)
-        return "skipped"
+            return True
+        return False
+
+    def lottery_labels(self, *region):
+        return ["".join(box.name.split()) for box in self.read(*region)]
 
 
 class TitleEntryTask(LotteryMixin, HomeTask):
@@ -186,27 +155,14 @@ class TitleEntryTask(LotteryMixin, HomeTask):
         self.click_box(buttons[0], down_time=0.1, after_sleep=1)
 
     def login_lottery(self):
-        state = self.handle_login_lottery()
-        if not state:
+        title = self.lottery_labels(50, 5, 250, 86)
+        if self.dismiss_lottery_result(title):
+            self.sleep(2)
+            return True
+        if "扭蛋" not in title or "SKIP" not in self.lottery_labels(1110, 15, 1250, 80):
             return False
-        deadline = monotonic() + 90
-        while state not in ("skipped", "result"):
-            if monotonic() >= deadline:
-                raise TimeoutError("未确认扭蛋页面状态，停止操作")
-            self.sleep(1)
-            if self.executor.next_frame(time_out=1) is None:
-                continue
-            self.check_network()
-            if isinstance(state, int):
-                state = self.handle_login_lottery(state) or state
-            elif state == "cancelled":
-                state = self.handle_login_lottery(skip=True) or state
-            elif state == "confirmed" and any(
-                    b.name == "SKIP" for b in self.read(1080, 30, 1250, 100)):
-                self.tap(1166, 65)
-                state = "animation"
-            else:
-                state = self.handle_login_lottery(skip=True) or state
+        self.log_info("登录扭蛋：点击 SKIP")
+        self.tap(1184, 46)
         self.sleep(2)
         return True
 

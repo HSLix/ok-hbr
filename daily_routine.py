@@ -17,7 +17,7 @@ class DailyRoutineTask(HomeTask):
         ("初始化", TitleEntryTask),
         ("领取时之修炼场(挂机)奖励", IdleRewardTask),
         ("自动领取每周免费礼包", WeeklyPackTask),
-        ("检查每日免费1抽", DailyDrawTask),
+        ("每日免费抽卡", DailyDrawTask),
         ("日常体力消耗", DailyStaminaTask),
         ("领取任务奖励", MissionRewardTask),
         ("领取礼物", GiftRewardTask),

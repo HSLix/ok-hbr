@@ -2,6 +2,7 @@
 
 import re
 
+import cv2
 import numpy as np
 
 from viewport import Viewport
@@ -92,6 +93,9 @@ class BattleTask(HomeTask):
 
     def open_dungeon(self, kind):
         self.tap(911, 640)
+        self.open_dungeon_from_battle_menu(kind)
+
+    def open_dungeon_from_battle_menu(self, kind):
         self.require(lambda: self.text_at(867, 303, 985, 348) == "废域", "未找到废域入口")
         self.tap(915, 327)
         self.require(lambda: self.text_at(90, 12, 188, 54) == "废域", "未进入废域")
@@ -168,7 +172,74 @@ class BattleTask(HomeTask):
                 and "自动编队" in self.text_at(560, 116, 734, 164))
 
 
-class OrbTask(BattleTask):
+CURRENT_TEAM = "当前队伍"
+TEAM_OPTIONS = (CURRENT_TEAM, *(str(i) for i in range(1, 21)))
+
+
+def selected_team(frame):
+    if frame is None:
+        return None
+    vp = Viewport.from_frame(frame)
+    # 只缩放顶部圆点栏，坐标转回逻辑像素后可直接用于 tap。
+    strip = cv2.resize(vp.crop(frame, 180, 36, 1120, 69), (940, 33),
+                       interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
+    circles = cv2.HoughCircles(gray, cv2.HOUGH_GRADIENT, 1, 30, param1=70,
+                               param2=8, minRadius=5, maxRadius=10)
+    if circles is None:
+        return None
+    dots = sorted((int(x + 0.5), int(y + 0.5)) for x, y, _ in circles[0]
+                  if abs(y - 16) <= 4)
+    # 四组各五队，右侧可能另有蓝色圆点。缺点或错位时不能按序号点击。
+    if len(dots) not in (20, 21):
+        return None
+    for i in range(1, len(dots)):
+        gap = 54 if i % 5 == 0 else 41
+        if abs(dots[i][0] - dots[i - 1][0] - gap) > 5:
+            return None
+    bright = [i for i, (x, y) in enumerate(dots[:20], 1)
+              if gray[y-3:y+3, x-3:x+3].mean() > 225]
+    if len(bright) != 1:
+        return None
+    return bright[0], [(x + 180, y + 36) for x, y in dots[:20]]
+
+
+class TeamBattleTask(BattleTask):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.default_config["队伍选择"] = CURRENT_TEAM
+        self.config_type["队伍选择"] = {"options": list(TEAM_OPTIONS)}
+        self.config_description["队伍选择"] = "对应队伍页顶部从左到右的第 1 至 20 个圆点。"
+
+    def select_team(self, page_visible, choice=None):
+        if choice is None:
+            choice = (self.config or {}).get("队伍选择", CURRENT_TEAM)
+        if choice == CURRENT_TEAM:
+            return
+        if choice not in TEAM_OPTIONS:
+            raise ValueError("请检查队伍选择设置")
+        number = int(choice)
+        current, dots = self.require(lambda: selected_team(self.frame), "未识别到当前队伍")
+        if current == number:
+            return
+        def target_selected():
+            team = selected_team(self.frame)
+            return team and team[0] == number
+
+        # 点击偶尔未生效，仅在仍处于原队伍页时重试同一圆点。
+        for attempt in range(3):
+            self.tap(*dots[number - 1])
+            if self.wait_for_screen(target_selected, time_out=2, settle_time=0.3):
+                break
+            team = selected_team(self.frame)
+            if attempt == 2 or not page_visible() or not team or team[0] != current:
+                raise RuntimeError(f"未确认切换到第 {number} 队，停止操作")
+            dots = team[1]
+        self.require(lambda: page_visible() and target_selected(),
+                     f"未确认第 {number} 队的队伍页，停止操作")
+
+
+class OrbTask(TeamBattleTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -286,6 +357,7 @@ class OrbTask(BattleTask):
 
     def deploy(self):
         self.require(self.team_visible, "未进入队伍页或未识别到出击按钮", 20)
+        self.select_team(self.team_visible)
         self.tap(640, 660)
         self.require(lambda: self.text_at(545, 626, 737, 695) != "出击"
                      and "自动编队" not in self.text_at(560, 116, 734, 164),
@@ -659,6 +731,7 @@ class DailyStaminaTask(OrbTask):
                     and "自动编队" in self.text_at(560, 116, 734, 164))
 
         self.require(skip_team, "未确认队伍页的跳过按钮", 20)
+        self.select_team(skip_team)
         self.tap(640, 660)
         if not self.wait_for_screen(lambda: not skip_team(), time_out=SKIP_TIMEOUT, settle_time=0.3):
             self.log_info("点击跳过后 5 秒仍停留在队伍页，判定不可跳过，结束任务")

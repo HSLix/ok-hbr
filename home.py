@@ -29,6 +29,9 @@ class NetworkDisconnected(RuntimeError):
 
 
 class HomeTask(BaseTask):
+    AUTO_REWARD_LIMIT = 0
+    manual_rewards = False
+
     @property
     def viewport(self):
         vp = Viewport(self.width, self.height)
@@ -144,6 +147,8 @@ class HomeTask(BaseTask):
         dismissed = set()
         last_reward = None
         rechecks = 0
+        auto_rewards = 0
+        reward_frames = 0
         while True:
             self.check_network()
             limited = self.limited_dialog()
@@ -152,7 +157,29 @@ class HomeTask(BaseTask):
             if tutorial:
                 title = "教程结束"
             # 奖励切换时可能短暂黑屏，也可能仍显示上一张。等新画面再判断，避免连点。
-            if last_reward and not limited and (not title or title == last_reward) and rechecks < 3:
+            if self.AUTO_REWARD_LIMIT and title and not limited and not tutorial:
+                # 自动探索会自行切换奖励，同名掉落也可能隔几张再次出现。
+                if self.manual_rewards or title != last_reward:
+                    auto_rewards += 1
+                    if auto_rewards > self.AUTO_REWARD_LIMIT:
+                        raise RuntimeError(f"连续奖励弹窗超过 {self.AUTO_REWARD_LIMIT} 次：{title}")
+                    last_reward = title
+                    reward_frames = 0
+                    if not self.manual_rewards:
+                        self.log_info(f"等待奖励自动关闭（{auto_rewards}）：{title}")
+                rechecks = 0
+                reward_frames += 1
+                if self.manual_rewards:
+                    self.log_info(f"手动领取奖励（{auto_rewards}）：{title}")
+                    self.tap(640, 360)
+                    self.sleep(.5)
+                elif reward_frames == 6:
+                    self.log_info(f"奖励仍未关闭，点击一次：{title}")
+                    self.tap(640, 360)
+                elif reward_frames >= 16:
+                    raise RuntimeError(f"奖励弹窗未关闭：{title}")
+                self.sleep(.5)
+            elif last_reward and not limited and (not title or title == last_reward) and rechecks < 3:
                 rechecks += 1
                 self.sleep(0.35)
             elif not title:

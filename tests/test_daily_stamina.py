@@ -1,11 +1,14 @@
 import unittest
+import cv2
 import numpy as np
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from viewport import Viewport
 
-from daily_stamina import DailyStaminaTask, RepeatOrbTask, GROUPS, ORB_GROUP, visible_cards
+from daily_stamina import (DailyStaminaTask, RepeatOrbTask, GROUPS, ORB_GROUP, visible_cards,
+                           selected_team)
+from dream_spiral import DreamSpiralTask
 from daily_stamina import (PRISM, GEM_PRISM, GEM_CHOICES, PRISM_BOSSES, PRISM_LEVELS,
                            GEM_LEVELS, SPIDER_LEVELS, prism_rows_by_name)
 
@@ -202,6 +205,61 @@ class DailyStaminaTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "仅剩 1 点"):
             self.task.confirm_multiplier()
         self.task.tap.assert_not_called()
+
+    def test_team_options_and_default(self):
+        self.assertNotIn("队伍选择", DreamSpiralTask(executor=self.task.executor, app=None).config_type)
+        for cls in (DailyStaminaTask, RepeatOrbTask):
+            task = cls(executor=self.task.executor, app=None)
+            self.assertEqual(task.default_config["队伍选择"], "当前队伍")
+            self.assertEqual(task.config_type["队伍选择"]["options"],
+                             ["当前队伍"] + list(map(str, range(1, 21))))
+            task.config = task.default_config.copy()
+            task.tap = Mock()
+            task.select_team(Mock())
+            task.tap.assert_not_called()
+
+    def test_team_indicator(self):
+        for start, count, scale in [(234, 20, 1), (217, 21, 3)]:
+            xs = [start + round(i * 40.75 + (i // 5) * 13.5) for i in range(count)]
+            base = np.full((720, 1280, 3), 75, dtype=np.uint8)
+            for x in xs:
+                cv2.circle(base, (x, 52), 6, (190, 190, 190), 1, cv2.LINE_AA)
+            for number, x in enumerate(xs[:20], 1):
+                frame = base.copy()
+                cv2.circle(frame, (x, 52), 6, (255, 255, 255), -1, cv2.LINE_AA)
+                current, dots = selected_team(cv2.resize(frame, None, fx=scale, fy=scale))
+                self.assertEqual(current, number)
+                self.assertEqual(len(dots), 20)
+                self.assertAlmostEqual(dots[11][0], xs[11], delta=2)
+            cv2.circle(frame, (start, 52), 6, (255, 255, 255), -1)
+            self.assertIsNone(selected_team(frame))
+            frame[:, :start + 10] = 75
+            self.assertIsNone(selected_team(frame))
+
+    @patch("daily_stamina.selected_team")
+    def test_switch_before_deploy(self, selected):
+        t = self.task
+        t.config = {"队伍选择": "11"}
+        selected.side_effect = [(n, [(652, 52)] * 20) for n in (13, 13, 13, 11, 11)]
+        t.text_at.side_effect = ["出击", "自动编队"] * 3 + ["", ""]
+        t.deploy()
+        self.assertEqual(t.tap.call_args_list, [call(652, 52)] * 2 + [call(640, 660)])
+
+    @patch("daily_stamina.selected_team", return_value=(13, []))
+    def test_already_selected(self, selected):
+        self.task.config = {"队伍选择": "13"}
+        self.task.select_team(Mock())
+        self.task.tap.assert_not_called()
+
+    def test_team_failure_blocks_skip_and_deploy(self):
+        t = self.task
+        t.config = {"队伍选择": "20"}
+        t.executor.frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        for action, button in [(t.deploy, "出击"), (t.finish_skip, "跳过")]:
+            t.text_at.side_effect = [button, "自动编队"]
+            with self.assertRaises(RuntimeError):
+                action()
+            self.assertNotIn(call(640, 660), t.tap.call_args_list)
 
     def test_maximum_then_deploy(self):
         self.task.log_info = Mock()

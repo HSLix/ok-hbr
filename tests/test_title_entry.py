@@ -43,27 +43,18 @@ class TitleEntryTests(unittest.TestCase):
         self.task.read = Mock(side_effect=[[SimpleNamespace(name=s) for s in names] for names in regions])
         self.task.tap = Mock()
 
-    def test_lottery_free_single_and_ten(self):
-        for n, confirm in [(1, "单抽"), (10, "10连抽")]:
-            self.labels(["扭蛋"], ["SKIP"], ["还有1次免费"], ["每日1次免费", f"抽取{n}次"],
-                        [f"是否使用0个晶石购买0GP，并进行{n}次扭蛋？"], ["取消"], [confirm])
-            count = self.task.handle_login_lottery()
-            self.assertEqual(count, n)
-            self.assertEqual(self.task.handle_login_lottery(count), "confirmed")
-            self.assertEqual(self.task.tap.call_count, 2)
-
-    def test_lottery_never_uses_paid_draw(self):
-        self.labels(["扭蛋"], ["SKIP"], ["最多免费100次"], ["抽取10次"])
-        self.assertEqual(self.task.handle_login_lottery(), "skipped")
+    def test_login_lottery_only_skips(self):
+        self.labels(["扭蛋"], ["SKIP"])
+        self.assertTrue(self.task.login_lottery())
         self.task.tap.assert_called_once_with(1184, 46)
-        self.labels(["是否使用3000个晶石购买0GP，并进行10次扭蛋？"], ["取消"], ["10连抽"])
-        self.assertEqual(self.task.handle_login_lottery(10), "cancelled")
-        self.task.tap.assert_called_once_with(480, 548)
+        self.labels(["扭蛋"], [])
+        self.assertFalse(self.task.login_lottery())
+        self.task.tap.assert_not_called()
 
     @patch("title_entry.save_lottery_result", return_value="result.png")
     def test_save_result_before_dismissing(self, save):
         self.labels(["扭蛋结果"], ["OK"])
-        self.assertEqual(self.task.handle_login_lottery(), "result")
+        self.assertTrue(self.task.login_lottery())
         save.assert_called_once()
         self.assertEqual(self.task.info["扭蛋结果"], "result.png")
         self.task.tap.assert_called_once_with(640, 624)
