@@ -265,7 +265,7 @@ class DreamSpiralTests(unittest.TestCase):
         t.text_at.side_effect = ["51F～", "挑战", "请选择要使用的道具", "体力石", "99",
                                  "", "已选择", "体力石", "OK", "奖励倍率", "体力石", "OK",
                                  "奖励倍率", "体力石", "OK", "消耗数5", "×5", "出击", "一键自动编队",
-                                 "AUTOOFF", "NORMAL", "AUTOON"]
+                                 "AUTOOFF", "NORMAL"]
         t.run_task()
         monitor.assert_called_once()
         t.open_dungeon.assert_called_once_with("梦幻螺旋")
@@ -273,7 +273,7 @@ class DreamSpiralTests(unittest.TestCase):
         self.assertEqual(t.tap.call_args_list, [call(834, 580), call(527, 350), call(824, 584),
                                                 call(977, 512), call(802, 618), call(640, 660),
                                                 call(462, 57), call(595, 57)])
-        t.text_at.assert_called_with(400, 34, 525, 80)
+        t.text_at.assert_called_with(544, 34, 642, 80)
 
     def test_auto_timeout_does_not_retry_deployment(self):
         t = self.task
@@ -299,7 +299,7 @@ class DreamSpiralTests(unittest.TestCase):
     def test_retry_missed_auto_off_click(self, clock):
         t = self.task
         t.wait_for_screen = lambda condition, **kwargs: any(condition() for _ in range(3))
-        t.text_at.side_effect = ["AUTOOFF", "", "", "AUTOOFF", "NORMAL", "AUTOON"]
+        t.text_at.side_effect = ["AUTOOFF", "", "", "AUTOOFF", "NORMAL"]
         t.start_normal()
         self.assertEqual(t.tap.call_args_list, [call(462, 57), call(462, 57), call(595, 57)])
 

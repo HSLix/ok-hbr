@@ -298,7 +298,6 @@ class DreamSpiralTask(TeamBattleTask):
 
         self.require(normal_visible, "未找到 NORMAL 选项")
         self.tap(595, 57)
-        self.require(lambda: auto_state() == "AUTOON", "选择 NORMAL 后未确认 AUTO ON")
 
     def verify_plan_team(self):
         mismatches = []
