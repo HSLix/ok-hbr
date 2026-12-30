@@ -33,6 +33,18 @@ with Path(__file__).resolve().with_name("pyproject.toml").open("rb") as project_
 config = {
     "version": PROJECT_VERSION,
     "gui_title": "ok-hbr",
+    "links": {
+        "default": {
+            "github": "https://github.com/HSLix/ok-hbr",
+            "download": "https://github.com/HSLix/ok-hbr/releases/latest",
+        },
+    },
+    "about": (
+        "ok-hbr 是基于 ok-script 开发的《炽焰天穹》国服 PC 端日常助手，免费提供，与游戏官方无关。"
+        "<br>画面识别可能出错。游戏更新后，使用体力石或入场券前请先留意执行情况。"
+        '<br><a href="https://github.com/HSLix/ok-hbr#readme">使用说明</a> · '
+        '<a href="https://github.com/HSLix/ok-hbr/issues">问题反馈</a>'
+    ),
     "gui_icon": str(Path(__file__).resolve().with_name("oitama.ico")),
     "my_app": ["app_notifications", "HbrApp"],
     "custom_tabs": [["battle_plan_tab", "BattlePlanTab"]],
