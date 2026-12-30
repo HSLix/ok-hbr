@@ -49,7 +49,8 @@ class ImportTests(unittest.TestCase):
                 read_jpg(data)
 
     def test_mapping(self):
-        self.assertEqual(default_skill("黑澤 真希", "一發入魂"), "一手好牌")
+        self.assertEqual(default_skill("黑澤 真希", "一發入魂"), "一击入魂")
+        self.assertEqual(default_skill("黑澤 真希", "優勢開局"), "一手好牌")
         self.assertEqual(default_skill("七瀨 七海", "祈禱之花,託付風中"), "祈祷之花，托付于风")
         self.assertEqual(skill_name("甲", "A", {"乙": {"A": "B"}}), "A")
 
@@ -121,7 +122,7 @@ class ImportTests(unittest.TestCase):
             key = ("黑澤 真希", "一發入魂")
             row = d.keys.index(key)
             d.role.setCurrentIndex(d.role.findData(key[0]))
-            for term in ("黑泽真希", "一發入魂", "一手好牌"):
+            for term in ("黑泽真希", "一發入魂", "一击入魂"):
                 d.search.setText(term)
                 self.assertFalse(d.grid.isRowHidden(row))
             d.search.clear()
@@ -144,7 +145,7 @@ class ImportTests(unittest.TestCase):
 
             with patch.object(MappingDialog, "exec", edit):
                 w.manage_skills()
-            self.assertIn("一手好牌", w.steps.item(1, 1).text())
+            self.assertIn("一击入魂", w.steps.item(1, 1).text())
             self.assertEqual(w.skills.item(0, 3).text(), "")
             self.assertEqual(Library(tmp).overrides, {})
             w.close()
