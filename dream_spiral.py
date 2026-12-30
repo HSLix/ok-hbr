@@ -1,5 +1,6 @@
 """梦幻螺旋，出击后开启 NORMAL 自动探索。"""
 import re
+from time import monotonic
 
 from ok.util.config import Config
 from ok.util.file import get_relative_path, read_json_file
@@ -279,7 +280,23 @@ class DreamSpiralTask(TeamBattleTask):
 
         self.require(lambda: auto_state() == "AUTOOFF", "出击后 60 秒内未识别到 AUTO OFF", 60)
         self.tap(462, 57)
-        self.require(lambda: self.text_at(544, 34, 642, 80) == "NORMAL", "未找到 NORMAL 选项")
+        attempts = 1
+        retry_at = monotonic() + 2
+
+        def normal_visible():
+            nonlocal attempts, retry_at
+            option = self.text_at(544, 34, 642, 80)
+            if option == "NORMAL":
+                return True
+            # 入场动画可能吞掉首次点击，菜单已有文字时避免再次点击将其收起。
+            if not option and attempts < 3 and monotonic() >= retry_at and auto_state() == "AUTOOFF":
+                attempts += 1
+                self.log_info(f"未出现 NORMAL，第 {attempts} 次点击 AUTO OFF")
+                self.tap(462, 57)
+                retry_at = monotonic() + 2
+            return False
+
+        self.require(normal_visible, "未找到 NORMAL 选项")
         self.tap(595, 57)
         self.require(lambda: auto_state() == "AUTOON", "选择 NORMAL 后未确认 AUTO ON")
 

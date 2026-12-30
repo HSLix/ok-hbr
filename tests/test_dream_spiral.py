@@ -295,6 +295,23 @@ class DreamSpiralTests(unittest.TestCase):
                 self.task.start_normal()
         self.task.tap.assert_not_called()
 
+    @patch("dream_spiral.monotonic", side_effect=[0, 1, 2, 2])
+    def test_retry_missed_auto_off_click(self, clock):
+        t = self.task
+        t.wait_for_screen = lambda condition, **kwargs: any(condition() for _ in range(3))
+        t.text_at.side_effect = ["AUTOOFF", "", "", "AUTOOFF", "NORMAL", "AUTOON"]
+        t.start_normal()
+        self.assertEqual(t.tap.call_args_list, [call(462, 57), call(462, 57), call(595, 57)])
+
+    @patch("dream_spiral.monotonic", side_effect=[0, 2, 4, 4, 6, 6])
+    def test_retry_requires_auto_off_and_stops_after_three_clicks(self, clock):
+        t = self.task
+        t.wait_for_screen = lambda condition, **kwargs: any(condition() for _ in range(4))
+        t.text_at.side_effect = ["AUTOOFF", "", "AUTOON", "", "AUTOOFF", "", "AUTOOFF", ""]
+        with self.assertRaisesRegex(RuntimeError, "NORMAL"):
+            t.start_normal()
+        self.assertEqual(t.tap.call_args_list, [call(462, 57)] * 3)
+
     def test_never_select_full(self):
         self.task.text_at.side_effect = ["AUTOOFF", "FULL"]
         with self.assertRaisesRegex(RuntimeError, "NORMAL"):
