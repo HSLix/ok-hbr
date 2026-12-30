@@ -11,10 +11,14 @@ MONTHLY = "每月任务"
 TABS = {
     DAILY: ((136, 143), (226, 129, 5)),
     "每周任务": ((336, 143), (427, 129, 5)),
+    "累计": ((538, 143), (629, 129, 5)),
+    "挑战": ((740, 143), (830, 129, 5)),
+    "活动": ((942, 143), (1033, 129, 5)),
     "限时": ((1144, 143), (1233, 129, 5)),
     MONTHLY: ((1176, 51), (1254, 34, 10)),
 }
-HOME_DOT = (424, 614, 10)
+INCENTIVE = "激励任务"
+INCENTIVE_DOT = (337, 206, 8)
 ENTRY_TIMEOUT = 60
 
 
@@ -28,13 +32,15 @@ class MissionRewardTask(RewardTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = "领取任务奖励"
-        self.description = "从主页进入任务，按提示点领取日常、每周、限时和每月奖励。"
+        self.description = "从菜单进入任务，按红点领取普通任务和激励任务奖励。"
 
     def mission_page(self):
         return (self.text_at(90, 10, 180, 53) == "任务"
                 and DAILY in self.text_at(40, 118, 236, 167))
 
     def selected(self, name):
+        if name == INCENTIVE:
+            return INCENTIVE in self.text_at(88, 10, 600, 55)
         if name == MONTHLY:
             return MONTHLY in self.text_at(88, 10, 245, 55)
         x, y = TABS[name][0]
@@ -53,13 +59,24 @@ class MissionRewardTask(RewardTask):
         self.require(lambda: self.selected(name) and not self.reward_ok(), f"未返回{name}")
         self.log_info(f"已领取{name}奖励")
 
+    def menu_page(self):
+        # 左侧固定按钮不受手机壁纸影响。
+        return "结束游戏" in self.text_at(175, 95, 360, 168)
+
+    def open_missions(self):
+        labels = [b for b in self.read(590, 295, 687, 348) if b.name.strip() == "任务"]
+        if len(labels) == 1:
+            b = labels[0]
+            self.precise_click(b.x + b.width//2, b.y + b.height//2)
+        else:
+            self.tap(640, 286)
+        self.require(self.mission_page, "等待进入任务页超时", timeout=ENTRY_TIMEOUT)
+
     def run_task(self):
         self.require(self.on_home, "未识别到主页，未操作")
-        if not (has_dot(self.frame, *HOME_DOT) or has_dot(self.frame, 430, 606, 5)):
-            self.log_info("主页任务无提示点，跳过领取")
-            return
-        self.tap(393, 645)
-        self.require(self.mission_page, "等待进入任务页超时", timeout=ENTRY_TIMEOUT)
+        self.tap(74, 640)
+        self.require(self.menu_page, "未进入菜单")
+        self.open_missions()
         for name, (center, dot) in TABS.items():
             if not has_dot(self.frame, *dot):
                 continue
@@ -70,4 +87,11 @@ class MissionRewardTask(RewardTask):
                 self.tap(52, 50)
                 self.require(self.mission_page, "未从每月任务返回任务列表")
         self.tap(52, 50)
+        self.require(self.menu_page, "未从任务列表返回菜单")
+        if has_dot(self.frame, *INCENTIVE_DOT):
+            self.tap(275, 230)
+            self.claim(INCENTIVE)
+            self.tap(52, 50)
+            self.require(self.menu_page, "未从激励任务返回菜单")
+        self.tap(100, 510)
         self.require(self.on_home, "领取任务奖励后未返回主页")
