@@ -40,6 +40,33 @@ def table(headers):
     return widget
 
 
+def portrait_centers(pixels):
+    """在 640 像素宽的预览中查找等距的六人行，光效可能连通相邻头像。"""
+    import cv2
+    import numpy as np
+
+    stats = cv2.connectedComponentsWithStats((pixels > 40).astype(np.uint8))[2][1:]
+    bands = sorted((int(y+h/2), int(x), int(w)) for x, y, w, h, area in stats
+                   if 40 <= h <= 90 and w >= 38 and area > 800)
+    for cy, _, _ in bands:
+        row = sorted((x, w) for y, x, w in bands if abs(y-cy) <= 7)
+        if 1 <= len(row) <= 6:
+            # 按整行宽度估算列距，拆分因光效粘连的连续头像。
+            pitch = (row[-1][0] + row[-1][1] - row[0][0]) / 6
+            if pitch < 60:
+                continue
+            centers = []
+            for x, w in row:
+                count = max(1, round(w / pitch))
+                centers.extend(x + (i+.5)*w/count for i in range(count))
+            if len(centers) != 6:
+                continue
+            gaps = np.diff(centers)
+            if gaps.min() >= 65 and np.ptp(gaps) <= 10:
+                return centers
+    return [136 + 89*i for i in range(6)]
+
+
 def portraits(raw):
     """从单队导图顶部定位六个头像的共同亮区，兼容有无轴标题。"""
     import numpy as np
@@ -49,7 +76,7 @@ def portraits(raw):
     top = image.copy(0, 0, image.width(), min(image.height(), round(image.width()*.32)))
     sample = top.scaledToWidth(640).convertToFormat(QImage.Format_Grayscale8)
     pixels = np.frombuffer(sample.constBits(), dtype=np.uint8).reshape(-1, 640)
-    centers = [136 + 89*i for i in range(6)]
+    centers = [round(x) for x in portrait_centers(pixels)]
     bright = np.stack([pixels[:, x-15:x+15].mean(1) for x in centers])
     score = np.median(bright, axis=0)
     if score.max() < 65:
