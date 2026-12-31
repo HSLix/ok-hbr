@@ -576,14 +576,10 @@ class CardScreen:
         # 先退出技能栏或超频弹窗，避免把 AUTO 坐标点在其他界面上。
         if player.background:
             player.background_window()
-            if player.menu():
-                player.click(720, 55)
-            elif "取消" in self.t.text_at(546, 591, 738, 673):
-                player.click(640, 634)
-        elif player.menu() or "取消" in self.t.text_at(546, 591, 738, 673):
-            player.focus()
-            player.key("backspace")
+        player.close_overlays()
         player.wait(player.ready, "未返回战斗指令界面")
+        if player.od_panel() is True or player.menu() is True:
+            raise BattleError("战斗面板尚未关闭")
         if self.battle_auto_state() != "AUTOOFF":
             raise BattleError("未确认 AUTO OFF")
         self.start_battle_auto(mode)

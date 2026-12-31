@@ -94,7 +94,8 @@ class BattlePlayer:
             raise BattleError(message)
 
     def ready(self):
-        return "开始行动" in self.t.text_at(1090, 550, 1260, 630)
+        return ("开始行动" in self.t.text_at(1090, 550, 1260, 630)
+                and not self.od_panel())
 
     def await_action(self, condition, message):
         def state():
@@ -145,10 +146,13 @@ class BattlePlayer:
                 self.click((106, 300, 492, 676, 838, 1000)[key - 1], 588)
             elif key == "enter":
                 self.click(1174, 590)
-            elif key == "down":
+            elif key in ("down", "up"):
                 self.background_window()
-                if not self.t.drag_vertical(830, 433, 298):
-                    raise BattleError("鼠标移动，后台技能栏滚动中断")
+                # 每行约 124 像素，给松手后的惯性留出余量。
+                start, end = (405, 325) if key == "down" else (325, 405)
+                if not self.t.drag_vertical(830, start, end):
+                    self.t.log_info("滚动被打断，等待鼠标空闲后重新识别技能栏")
+                    self.t.wait_mouse_idle()
             else:
                 raise BattleError(f"后台排轴不支持按键 {key}")
             self.t.sleep(delay)
@@ -199,6 +203,17 @@ class BattlePlayer:
             self.wait(opened, f"未打开 {slot} 号位技能栏", 10)
 
     def skill_titles(self):
+        if self.background:
+            # 拖动后列表可能停在半行，用同一帧的 SP 消耗定位标题，排除说明文字。
+            anchors = [self.t.viewport.inverse(b.x, b.y)[1]
+                       for b in self.t.read(993, 113, 1190, 516)
+                       if clean(b.name).startswith("SP")]
+            for box in self.t.read(360, 125, 940, 514):
+                x, y = self.t.viewport.inverse(box.x, box.y)
+                if 390 < x < 530 and 127 <= y <= 480 and any(
+                        abs(y + 4 - top) < 14 for top in anchors):
+                    yield min(2, round((y - 158) / 124)), box
+            return
         for box in self.t.read(360, 125, 940, 514):
             x, y = self.t.viewport.inverse(box.x, box.y)
             for row, top in enumerate((158, 282, 406)):
@@ -214,6 +229,9 @@ class BattlePlayer:
 
         # 同名共槽的属性只显示在 SP 左侧徽标和本行说明中。
         x, y = 1076 - 21 * row, 158 + 124 * row
+        if self.background:
+            y = round(self.t.viewport.inverse(box.x, box.y)[1])
+            x = round(1076 - 21 * (y - 158) / 124)
         badge = self.t.text_at(x - 48, y - 12, x + 24, y + 32)
         desc = self.t.text_at(420 - 21 * row, y + 29, 1140 - 21 * row, y + 87)
         elements = set(re.findall(r"([火冰雷光暗])属性", desc))
@@ -224,9 +242,14 @@ class BattlePlayer:
             return base + "-" + elements.pop()
         return None
 
-    def switch_skill(self, row, name, partner=None):
+    def switch_skill(self, row, name, partner=None, source=None):
         # 技能栏向左倾斜，切换按钮随可见行移动。
         point = ((1228, 198), (1206, 321), (1186, 445))[row]
+        if self.background:
+            y = round(self.t.viewport.inverse(source.x, source.y)[1])
+            if not 140 <= y <= 440:
+                raise BattleError("共槽切换按钮未完整显示")
+            point = (round(1228 - 21 * (y - 158) / 124), y + 40)
         self.t.log_info(f"第 {row + 1} 行切换为「{name}」")
         self.click(*point)
         self.t.sleep(.35)
@@ -234,7 +257,9 @@ class BattlePlayer:
 
         def switched():
             matches = [box for index, box in self.skill_titles()
-                       if index == row and self.visible_skill(index, box, target, partner) == target]
+                       if (abs(self.t.viewport.inverse(box.x, box.y)[1] - y) < 14
+                           if self.background else index == row)
+                       and self.visible_skill(index, box, target, partner) == target]
             return matches[0] if len(matches) == 1 else None
 
         box = self.t.wait_until(switched, time_out=4, settle_time=0)
@@ -248,9 +273,12 @@ class BattlePlayer:
         partner = self.partners.get((role, target))
         alternatives = skill_candidates(role)
         seen = set()
-        for _ in range(16):
+        previous = None
+        direction = "down"
+        for _ in range(24 if self.background else 16):
             hits = []
-            for row, b in self.skill_titles():
+            titles = list(self.skill_titles())
+            for row, b in titles:
                 seen.add(b.name)
                 title = self.visible_skill(row, b, target, partner)
                 if title is None:
@@ -270,13 +298,34 @@ class BattlePlayer:
                 if needs_switch:
                     if not self.menu():
                         break
-                    return self.switch_skill(row, name, partner)
+                    return self.switch_skill(row, name, partner, box)
                 if distance:
                     self.t.log_info(f"技能模糊匹配「{box.name}」→「{name}」，相差 {distance} 字")
                 return box
             if hits or not self.menu():
                 break
-            self.key("down", .28)
+            if self.background:
+                # 小幅滚动后可见标题可能完全相同，位置也不变才视为到达边界。
+                current = [(clean(b.name), self.t.viewport.inverse(b.x, b.y)[1]) for _, b in titles]
+                if not current:
+                    self.wait(lambda: self.menu() and bool(list(self.skill_titles())),
+                              "无法定位技能标题和 SP，停止拖动", 3)
+                    continue
+                if previous and len(current) == len(previous) and all(
+                        a == b and abs(y - old_y) < 10
+                        for (a, y), (b, old_y) in zip(current, previous)):
+                    self.t.sleep(.5)
+                    self.t.executor.next_frame(time_out=2)
+                    if not self.menu():
+                        break
+                    if [clean(b.name) for _, b in self.skill_titles()] != [a for a, _ in current]:
+                        continue
+                    if direction == "up":
+                        break
+                    self.t.log_info(f"向上复查技能「{name}」")
+                    direction = "up"
+                previous = current
+            self.key(direction, .28)
         raise BattleError(f"技能栏未唯一匹配「{name}」，识别标题：{sorted(seen)}")
 
     def cavalry_count(self):
@@ -329,6 +378,10 @@ class BattlePlayer:
                 if self.menu():
                     target = clean(name)
                     partner = self.partners.get((role, target))
+                    if self.background:
+                        matches = [b for row, b in self.skill_titles()
+                                   if self.visible_skill(row, b, target, partner) == target]
+                        return matches[0] if len(matches) == 1 else None
                     candidates = (self.skill_titles() if partner else
                                   enumerate(self.t.read(360, 125, 940, 514)))
                     return next((b for row, b in candidates
@@ -342,23 +395,84 @@ class BattlePlayer:
         self.t.sleep(.4)
         self.wait(selected, f"未确认「{name}」选择完成", 22 if retry else 15)
 
+    def od_panel(self):
+        if "取消" in self.t.text_at(546, 591, 738, 673):
+            return True
+        return (self.t.text_at(595, 446, 685, 519) == "2"
+                and self.t.text_at(933, 446, 1023, 519) == "3")
+
+    def close_overlays(self):
+        # 弹窗下仍能读到“开始行动”，必须独立确认遮罩消失。
+        for attempt in range(4):
+            od = self.od_panel()
+            menu = not od and self.menu()
+            if not od and not menu:
+                if self.ready():
+                    return
+            elif menu and self.background:
+                raise BattleError("技能栏仍打开，请手动退出，停止切换 AUTO")
+            elif attempt < 3:
+                self.t.log_info(f"退出{'超频面板' if od else '技能栏'}，第 {attempt+1} 次")
+                if self.background:
+                    self.click(640, 634)
+                else:
+                    self.key("backspace")
+            self.t.sleep(.5)
+            self.t.executor.next_frame(time_out=2)
+        raise BattleError("未确认退出超频或技能面板，停止切换 AUTO")
+
     def overdrive(self, level):
-        if self.background:
-            if level not in (1, 2, 3):
-                raise BattleError("超频等级无效")
-            self.click(1186, 58)
-        else:
-            self.key("o")
-        if not self.await_action(lambda: "取消" in self.t.text_at(546, 591, 738, 673),
-                                 "未出现超频等级选择"):
+        try:
+            return self.perform_overdrive(level)
+        except BattleError:
+            if self.od_panel():
+                self.close_overlays()
+            raise
+
+    def perform_overdrive(self, level):
+        retry = getattr(type(self.t), "retry_transition", None)
+
+        def open_panel(_=None):
+            self.t.log_info("尝试打开超频面板")
+            if self.background:
+                self.click(1186, 58)
+            else:
+                self.key("o")
+
+        selections = 0
+
+        def choose_level(_=None):
+            nonlocal selections
+            if self.background:
+                self.t.wait_mouse_idle()
+                if retry:
+                    self.t.executor.next_frame(time_out=2)
+                    if not self.od_panel():
+                        return
+            if selections >= 4:
+                raise BattleError(f"选择 OD{level} 后面板仍未关闭")
+            selections += 1
+            self.t.log_info(f"选择 OD{level}，第 {selections} 次")
+            if self.background:
+                self.click((302, 640, 978)[level - 1], 360)
+            else:
+                self.key(level)
+
+        if level not in (1, 2, 3):
+            raise BattleError("超频等级无效")
+        if not retry or not self.od_panel():
+            open_panel()
+        opened = self.od_panel
+        if retry:
+            opened = retry(opened, lambda: self.ready() and not self.menu(),
+                           open_panel)
+        if not self.await_action(opened, "未出现超频等级选择"):
             return False
-        if self.background:
-            self.t.wait_mouse_idle()
-            self.click((302, 640, 978)[level - 1], 360)
-        else:
-            self.key(level)
+        choose_level()
 
         def active():
+            if retry and self.od_panel():
+                return False
             # 背景人物可能遮掉分母，切换裁剪边界重新检测。
             for region in ((65, 371, 251, 449), (60, 373, 250, 440)):
                 text = self.t.text_at(*region)
@@ -366,7 +480,8 @@ class BattlePlayer:
                     return self.ready()
             return False
 
-        return self.await_action(active, f"未确认 OD{level} 首回合")
+        confirmed = retry(active, self.od_panel, choose_level) if retry else active
+        return self.await_action(confirmed, f"未确认 OD{level} 首回合")
 
     def play(self, rounds):
         """返回 False 表示已看到结算，无需再等待最后一次行动。"""

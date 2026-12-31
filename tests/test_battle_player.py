@@ -322,18 +322,92 @@ class PlayerTests(unittest.TestCase):
         screen.play_plan(expect_victory=True)
         self.assertFalse(player.call_args.kwargs["background"])
 
+    @patch("dream_spiral_cards.monotonic")
+    def test_od_retries_only_while_panel_remains(self, clock):
+        class Task:
+            retry_transition = staticmethod(CardScreen.retry_while_waiting)
+
+        for stuck in (True, False):
+            task = Task()
+            task.sleep = task.wait_mouse_idle = task.log_info = Mock()
+            task.executor = Mock()
+            task.text_at = Mock(return_value="BONUS1/3")
+            clock.return_value = 0
+            def poll(check, **kwargs):
+                for _ in range(12):
+                    clock.return_value += 4
+                    if result := check():
+                        return result
+            task.wait_until = poll
+            player = BattlePlayer(task, background=True)
+            player.ready = Mock(return_value=True)
+            player.menu = Mock(return_value=False)
+            clicks = []
+            player.click = lambda x, y: clicks.append((x, y))
+            player.od_panel = lambda: (len(clicks) >= 2 and clicks[-1] != (640, 634)
+                                       and (stuck or clicks.count((978, 360)) < 2))
+            if stuck:
+                with self.assertRaises(BattleError):
+                    player.overdrive(3)
+                self.assertEqual(clicks, [(1186, 58)] * 2 + [(978, 360)] * 4 + [(640, 634)])
+            else:
+                self.assertTrue(player.overdrive(3))
+                self.assertEqual(clicks, [(1186, 58)] * 2 + [(978, 360)] * 2)
+
+    def test_od_overlay_blocks_start_action(self):
+        player = BattlePlayer(self.task, background=True)
+        self.task.text_at.side_effect = ["开始行动", "24取消6362", "开始行动", "", "2", "3"]
+        self.assertFalse(player.ready())
+        self.assertFalse(player.ready())
+
+    def test_short_drag_keeps_direction_when_same_titles_move(self):
+        player = BattlePlayer(self.task, background=True)
+        player.background_window = Mock()
+        player.menu = Mock(return_value=True)
+        self.task.viewport = Viewport(1280, 720)
+        target = SimpleNamespace(name="驱动增益", x=433, y=410)
+        player.skill_titles = Mock(side_effect=[
+            [(1, SimpleNamespace(name="凌空铁锤", x=450, y=y))] for y in (300, 205)
+        ] + [[(2, target)]])
+        self.assertIs(player.find_skill("驱动增益"), target)
+        player.key("up")
+        self.assertEqual(self.task.drag_vertical.call_args_list,
+                         [call(830, 405, 325)] * 2 + [call(830, 325, 405)])
+
+    def test_scroll_offset_uses_sp_anchor(self):
+        self.p.background = True
+        self.task.viewport = Viewport(1280, 720)
+        title = SimpleNamespace(name="驱动增益", x=433, y=353)
+        self.task.read.return_value = [title, SimpleNamespace(name="SP", x=1070, y=358),
+                                       SimpleNamespace(name="超频条增长", x=433, y=397)]
+        self.assertEqual(list(self.p.skill_titles()), [(2, title)])
+        self.assertIs(self.p.find_skill("驱动增益"), title)
+        self.p.key.assert_not_called()
+
     def test_background_fallback_without_keyboard(self):
         screen = CardScreen(self.task)
         screen.start_battle_auto = Mock()
-        for menu, point in ((True, (720, 55)), (False, (640, 634))):
-            player = Mock(background=True)
-            player.menu.return_value = menu
-            self.task.text_at.return_value = "取消"
-            screen.battle_auto_state = Mock(side_effect=["AUTOOFF", "AUTOON"])
+        player = BattlePlayer(self.task, background=True)
+        player.click = Mock()
+        player.background_window = Mock()
+        player.ready = Mock(return_value=True)
+        player.menu = Mock(return_value=False)
+        player.od_panel = Mock(side_effect=[True, True, False, False])
+        screen.battle_auto_state = Mock(side_effect=["AUTOOFF", "AUTOON"])
+        screen.fallback_auto(player)
+        self.assertEqual(player.click.call_args_list, [call(640, 634)] * 2)
+        screen.start_battle_auto.assert_called_once()
+        screen.start_battle_auto.reset_mock()
+        player.od_panel = Mock(return_value=True)
+        with self.assertRaises(BattleError):
             screen.fallback_auto(player)
-            player.click.assert_called_once_with(*point)
-            player.key.assert_not_called()
-            player.focus.assert_not_called()
+        screen.start_battle_auto.assert_not_called()
+        player.od_panel.return_value = False
+        player.menu.return_value = True
+        player.click.reset_mock()
+        with self.assertRaises(BattleError):
+            screen.fallback_auto(player)
+        player.click.assert_not_called()
 
     @patch("dream_spiral_cards.BattlePlayer")
     def test_reward_banner_ends_boss_and_road_plans_without_clicking(self, player):
