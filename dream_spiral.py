@@ -142,6 +142,8 @@ class DreamSpiralTask(LoginBonusMixin, TeamBattleTask):
         self.config_description["能量耗尽后再战5次"] = "从「已将能量用尽」提示开始计数，第五战后停止探索并主动撤退。关闭时不再追加战斗，确认提示后停止探索并主动撤退。"
         self.default_config.update({"Boss 战斗": "手动接管", "战斗方案": NO_PLAN, "排轴异常处理": "切换至 AUTO FULL"})
         self.default_config["后台排轴（实验）"] = False
+        self.default_config["探索中后台排轴"] = True
+        self.config_description["探索中后台排轴"] = "探索中的 Boss 和道中战斗方案使用 WGC 后台点击，不抢前台。请勿最小化或操作鼠标。关闭后使用前台排轴。"
         self.config_description["后台排轴（实验）"] = "仅接管当前 AUTO OFF 战斗，需要 WGC。请勿最小化或操作鼠标。支持超频和魔界骑兵。失败停止，不切换 AUTO。"
         self.config_type["Boss 战斗"] = {
             "options": ["手动接管", "战斗方案", "AUTO FULL"],

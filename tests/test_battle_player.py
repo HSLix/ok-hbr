@@ -309,6 +309,33 @@ class PlayerTests(unittest.TestCase):
         self.assertNotIn(call("enter"), self.p.key.call_args_list)
 
     @patch("dream_spiral_cards.BattlePlayer")
+    def test_exploration_background_mode(self, player):
+        screen = CardScreen(self.task)
+        player.return_value.play.return_value = False
+        self.task.config = {}
+        for road in (False, True):
+            screen.play_plan(road=road, expect_victory=True)
+            self.assertTrue(player.call_args.kwargs["background"])
+        screen.play_plan()
+        self.assertFalse(player.call_args.kwargs["background"])
+        self.task.config["探索中后台排轴"] = False
+        screen.play_plan(expect_victory=True)
+        self.assertFalse(player.call_args.kwargs["background"])
+
+    def test_background_fallback_without_keyboard(self):
+        screen = CardScreen(self.task)
+        screen.start_battle_auto = Mock()
+        for menu, point in ((True, (720, 55)), (False, (640, 634))):
+            player = Mock(background=True)
+            player.menu.return_value = menu
+            self.task.text_at.return_value = "取消"
+            screen.battle_auto_state = Mock(side_effect=["AUTOOFF", "AUTOON"])
+            screen.fallback_auto(player)
+            player.click.assert_called_once_with(*point)
+            player.key.assert_not_called()
+            player.focus.assert_not_called()
+
+    @patch("dream_spiral_cards.BattlePlayer")
     def test_reward_banner_ends_boss_and_road_plans_without_clicking(self, player):
         screen = CardScreen(self.task)
         screen.battle_auto_state = Mock(return_value=None)

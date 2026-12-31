@@ -525,8 +525,10 @@ class CardScreen:
     def play_plan(self, *, expect_victory=False, road=False):
         """战斗已结束或单独试跑完成时返回 True，异常交接后返回 False。"""
         finished = self.road_finished if road else self.battle_finished
-        player = BattlePlayer(self.t, finished, self.partners)
+        background = expect_victory and self.t.config.get("探索中后台排轴", True) is True
+        player = BattlePlayer(self.t, finished, self.partners, background=background)
         battle = "道中战斗" if road else "Boss 战"
+        self.t.log_info(f"{battle}执行{'后台' if background else '前台'}排轴")
         try:
             if player.play(self.road_rounds if road else self.rounds) is False:
                 return True
@@ -572,7 +574,13 @@ class CardScreen:
 
     def fallback_auto(self, player, mode="AUTO FULL"):
         # 先退出技能栏或超频弹窗，避免把 AUTO 坐标点在其他界面上。
-        if player.menu() or "取消" in self.t.text_at(546, 591, 738, 673):
+        if player.background:
+            player.background_window()
+            if player.menu():
+                player.click(720, 55)
+            elif "取消" in self.t.text_at(546, 591, 738, 673):
+                player.click(640, 634)
+        elif player.menu() or "取消" in self.t.text_at(546, 591, 738, 673):
             player.focus()
             player.key("backspace")
         player.wait(player.ready, "未返回战斗指令界面")
