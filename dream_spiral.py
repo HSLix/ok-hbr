@@ -200,6 +200,10 @@ class DreamSpiralTask(LoginBonusMixin, TeamBattleTask):
         # 右下角的继续提示会闪烁，以右侧面板的固定标题为准。
         return self.text_at(850, 129, 1095, 185) == "获取潜在天赋"
 
+    def player_rank_visible(self):
+        text = self.text_at(320, 45, 960, 480)
+        return "玩家rank" in "".join(text.split()).casefold()
+
     def close_spiral_dialog(self):
         if self.close_crystal_dialog():
             return True
@@ -210,13 +214,17 @@ class DreamSpiralTask(LoginBonusMixin, TeamBattleTask):
             self.tap(640, 452)
             self.sleep(.8)
             return True
-        if not self.talent_dialog_visible():
+        if self.talent_dialog_visible():
+            title, point = "获取潜在天赋", (1065, 663)
+        elif self.player_rank_visible():
+            title, point = "玩家 Rank", (640, 600)
+        else:
             self.dialog_guard.reset()
             return False
-        if not self.dialog_guard.allow(self, "获取潜在天赋"):
+        if not self.dialog_guard.allow(self, title):
             return True
-        self.log_info("获取潜在天赋，点击继续")
-        self.tap(1065, 663)
+        self.log_info(f"{title}，点击继续")
+        self.tap(*point)
         self.sleep(.8)
         return True
 

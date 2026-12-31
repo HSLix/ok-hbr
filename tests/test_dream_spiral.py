@@ -252,6 +252,7 @@ class DreamSpiralTests(unittest.TestCase):
         s.text = Mock(return_value="")
         t.reward_notice = Mock(return_value=None)
         for region, title in [((440, 328, 970, 386), "获得灵巧因子Lv.2！"),
+                              ((320, 45, 960, 480), "玩家 Rank 提升"),
                               ((510, 65, 770, 112), "有色结晶持有情况"),
                               ((850, 129, 1095, 185), "获取潜在天赋")]:
             t.text_at.side_effect = lambda *r: title if r == region else ""
@@ -308,7 +309,7 @@ class DreamSpiralTests(unittest.TestCase):
             self.prepare_rewards([None, None])
             t.manual_rewards = manual
             t.tap.reset_mock()
-            t.text_at.side_effect = ["有色结晶持有情况", "", "", "", ""]
+            t.text_at.side_effect = ["有色结晶持有情况", "", "", "", "", ""]
             t.wait_until = lambda fn, **kw: fn()
             t.check_dialogs()
             t.tap.assert_called_once_with(1078, 90)
@@ -322,6 +323,15 @@ class DreamSpiralTests(unittest.TestCase):
         t.text_at.side_effect = lambda *r: next(titles) if r == (850, 129, 1095, 185) else ""
         t.check_dialogs()
         self.assertEqual(t.tap.call_args_list, [call(1065, 663)] * 2)
+
+    def test_player_rank_dialogs(self):
+        t = self.task
+        t.sleep = Mock()
+        t.text_at.return_value = "已获取经验"
+        self.assertFalse(t.close_spiral_dialog())
+        t.text_at.return_value = "已获取玩家RANK经验"
+        self.assertTrue(t.close_spiral_dialog())
+        t.tap.assert_called_once_with(640, 600)
 
     def test_crystal_card_is_not_a_dialog(self):
         self.task.text_at.return_value = "有色结晶"

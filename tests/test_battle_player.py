@@ -50,6 +50,7 @@ class PlayerTests(unittest.TestCase):
         self.task = Mock()
         self.task.spiral_reward_banner.return_value = None
         self.task.talent_dialog_visible.return_value = False
+        self.task.player_rank_visible.return_value = False
         self.task.crystal_dialog_visible.return_value = False
         self.task.reward_notice.return_value = None
         self.task.read.return_value = []

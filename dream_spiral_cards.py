@@ -510,7 +510,8 @@ class CardScreen:
         # 排轴只观察，退出后由结算流程按弹窗类型点击。
         return (self.t.spiral_reward_banner() or self.continue_prompt()
                 or self.t.talent_dialog_visible() or self.t.crystal_dialog_visible()
-                or self.t.reward_notice() or self.energy_notice() or self.defeat_visible())
+                or self.t.player_rank_visible() or self.t.reward_notice()
+                or self.energy_notice() or self.defeat_visible())
 
     def road_finished(self):
         # 普通战斗可能直接回到探索或选卡，不一定显示 Boss 的结算提示。
