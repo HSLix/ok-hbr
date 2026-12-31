@@ -42,22 +42,30 @@ jobs:
           app_version: ${{ steps.prepare.outputs.tag }}
           use_git_url: false
           build_setup: true
-          package_zip: true
-          package_zip_format: zip
+          # The full update ZIP doubles as the portable distribution.
+          package_update: true
           add_version_name: true
       - name: Check installer and portable launcher
         if: steps.prepare.outcome == 'success'
         run: |
-          $zip = @(Get-ChildItem pyappify_dist -Filter *.zip)
-          $setup = @(Get-ChildItem pyappify_dist -Filter *setup*.exe)
-          if ($zip.Count -ne 1 -or $setup.Count -ne 1) { throw 'Missing or ambiguous release files' }
+          $zip = @(Get-ChildItem pyappify_dist -Filter *-full-*.zip)
+          $setup = @(Get-ChildItem pyappify_dist -Filter *-http-update.exe)
+          $index = @(Get-ChildItem pyappify_dist -Filter *-update.json)
+          if ($zip.Count -ne 1 -or $setup.Count -ne 1 -or $index.Count -ne 1) { throw 'Missing or ambiguous update artifacts' }
           $archive = [IO.Compression.ZipFile]::OpenRead($zip[0].FullName)
           try {
             if (!$archive.GetEntry('ok-hbr/ok-hbr.exe')) { throw 'Missing portable EXE' }
             if (!$archive.GetEntry('ok-hbr/data/apps/ok-hbr/working/oitama.ico')) { throw 'Missing GUI icon' }
+            $entry = $archive.GetEntry('ok-hbr/data/apps/ok-hbr/pyappify-package.json')
+            if (!$entry) { throw 'Portable package cannot enable in-app updates' }
+            $reader = [IO.StreamReader]::new($entry.Open())
+            try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+            $sources = $manifest.update.sources
+            if (!($sources | Where-Object { $_.type -eq 'github' -and $_.repo -eq 'HSLix/ok-hbr' })) { throw 'Missing GitHub source' }
+            if (!($sources | Where-Object { $_.type -eq 'mirrorchyan' -and $_.rid -eq 'ok-hbr' })) { throw 'Missing MirrorChyan source' }
           } finally { $archive.Dispose() }
           Set-Location pyappify_dist
-          Get-FileHash *.exe,*.zip | ForEach-Object {
+          Get-FileHash *-http-update.exe,*-full-*.zip,*-update.json | ForEach-Object {
             "$($_.Hash)  $(Split-Path $_.Path -Leaf)"
           } | Set-Content SHA256SUMS.txt -Encoding ascii
       - uses: actions/upload-artifact@v4
@@ -65,8 +73,9 @@ jobs:
         with:
           name: windows
           path: |
-            pyappify_dist/*setup*.exe
-            pyappify_dist/*.zip
+            pyappify_dist/*-http-update.exe
+            pyappify_dist/*-full-*.zip
+            pyappify_dist/*-update.json
             pyappify_dist/SHA256SUMS.txt
           compression-level: 0
           retention-days: 7
