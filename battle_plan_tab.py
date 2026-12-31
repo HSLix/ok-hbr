@@ -165,6 +165,7 @@ class PairDialog(QDialog):
         self.resize(820, 500)
         layout = QVBoxLayout(self)
         layout.addWidget(label("选择同一角色的两个技能，也可直接输入技能名。保存后对所有方案生效。"))
+        layout.addWidget(label("同名双属性技能请保留属性后缀，例如「最高潮！青春登台-冰」和「最高潮！青春登台-雷」。"))
         self.grid = table(["角色", "技能 A", "技能 B", "操作"])
         self.grid.verticalHeader().setDefaultSectionSize(40)
         self.grid.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)

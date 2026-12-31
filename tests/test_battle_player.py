@@ -67,6 +67,53 @@ class PlayerTests(unittest.TestCase):
                     self.assertIs(player.find_skill(target, display_name(role)), after)
                     task.tap.assert_called_once_with(*((1228, 198), (1206, 321), (1186, 445))[row])
 
+    def test_shared_element_switch_and_recheck(self):
+        for role, a, b in DEFAULT_PAIRS:
+            first, second = (skill_name(role, key, {}) for key in (a, b))
+            if "-" not in first or first[:-1] != second[:-1]:
+                continue
+            for row in range(3):
+                with self.subTest(skill=first, row=row):
+                    task = Mock()
+                    task.wait_until.side_effect = lambda check, **kw: check()
+                    player = BattlePlayer(task)
+                    player.menu = Mock(return_value=True)
+                    box = SimpleNamespace(name=first[:-2])
+                    player.skill_titles = Mock(return_value=[(row, box)])
+                    task.text_at.side_effect = [
+                        first[-1], first[-1] + "属性", second[-1], "",
+                        "", "展开" + second[-1] + "属性强化领域",
+                    ]
+                    for _ in range(2):
+                        self.assertIs(player.find_skill(second, display_name(role)), box)
+                    task.tap.assert_called_once_with(*((1228, 198), (1206, 321), (1186, 445))[row])
+
+    def test_combined_element_and_attack_badges(self):
+        task = Mock()
+        player = BattlePlayer(task)
+        box = SimpleNamespace(name="黑曜君王")
+        for badge in ("暗斩", "火斩", "光斩", "冰突", "雷打"):
+            task.text_at.side_effect = [badge, ""]
+            self.assertEqual(player.visible_skill(0, box, "黑曜君王-暗", "黑曜君王-火"),
+                             "黑曜君王-" + badge[0])
+        task.text_at.side_effect = ["暗斩", "火属性"]
+        self.assertIsNone(player.visible_skill(0, box, "黑曜君王-暗", "黑曜君王-火"))
+
+    def test_shared_element_uncertain_or_unchanged(self):
+        for readings, clicks in [(["", ""], 0), (["冰", "雷属性"], 0),
+                                 (["雷", "雷属性", "雷", "雷属性"], 1)]:
+            with self.subTest(readings=readings):
+                task = Mock()
+                task.wait_until.side_effect = lambda check, **kw: check()
+                player = BattlePlayer(task)
+                player.menu = Mock(return_value=True)
+                player.skill_titles = Mock(return_value=[(0, SimpleNamespace(name="最高潮！青春登台"))])
+                task.text_at.side_effect = readings
+                with self.assertRaises(BattleError):
+                    player.find_skill("最高潮！青春登台-冰", "逢川惠")
+                self.assertEqual(task.tap.call_count, clicks)
+                task.precise_click.assert_not_called()
+
     def test_switch_requires_confirmation_on_same_row(self):
         task = Mock()
         task.wait_until.side_effect = lambda check, **kwargs: check()

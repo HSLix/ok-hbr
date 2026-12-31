@@ -7,6 +7,7 @@ from battle_plan import DEFAULT_PAIRS, Step, clean_skill as clean, display_name,
 
 ACTION_TIMEOUT = 120
 CAVALRY = ("魔界骑兵起动", "魔界骑兵启动")
+ELEMENTS = frozenset("火冰雷光暗")
 
 
 class BattleError(RuntimeError):
@@ -204,7 +205,26 @@ class BattlePlayer:
                 if 390 < x < 530 and abs(y - top) < 16:
                     yield row, box
 
-    def switch_skill(self, row, name):
+    def visible_skill(self, row, box, target, partner):
+        title = clean(box.name)
+        base, sep, element = target.rpartition("-")
+        if not (partner and sep and title == base and element in ELEMENTS
+                and partner[:-1] == base + "-" and partner[-1] in ELEMENTS):
+            return title
+
+        # 同名共槽的属性只显示在 SP 左侧徽标和本行说明中。
+        x, y = 1076 - 21 * row, 158 + 124 * row
+        badge = self.t.text_at(x - 48, y - 12, x + 24, y + 32)
+        desc = self.t.text_at(420 - 21 * row, y + 29, 1140 - 21 * row, y + 87)
+        elements = set(re.findall(r"([火冰雷光暗])属性", desc))
+        # OCR 可能把相邻的元素与攻击类型合为「暗斩」「冰突」等。
+        if re.fullmatch(r"[火冰雷光暗][斩突打]?", badge):
+            elements.add(badge[0])
+        if len(elements) == 1:
+            return base + "-" + elements.pop()
+        return None
+
+    def switch_skill(self, row, name, partner=None):
         # 技能栏向左倾斜，切换按钮随可见行移动。
         point = ((1228, 198), (1206, 321), (1186, 445))[row]
         self.t.log_info(f"第 {row + 1} 行切换为「{name}」")
@@ -214,7 +234,7 @@ class BattlePlayer:
 
         def switched():
             matches = [box for index, box in self.skill_titles()
-                       if index == row and clean(box.name) == target]
+                       if index == row and self.visible_skill(index, box, target, partner) == target]
             return matches[0] if len(matches) == 1 else None
 
         box = self.t.wait_until(switched, time_out=4, settle_time=0)
@@ -232,21 +252,25 @@ class BattlePlayer:
             hits = []
             for row, b in self.skill_titles():
                 seen.add(b.name)
-                title = clean(b.name)
+                title = self.visible_skill(row, b, target, partner)
+                if title is None:
+                    raise BattleError(f"第 {row + 1} 行「{b.name}」属性不明确，停止选择")
                 if partner:
                     if title in (target, partner):
-                        hits.append((0, b, row))
+                        hits.append((0, b, row, title == partner))
+                    elif title != clean(b.name):
+                        raise BattleError(f"第 {row + 1} 行属性与共槽配置不符：{title}")
                     continue
                 distance = skill_distance(target, title, alternatives)
                 if distance is not None:
-                    hits.append((distance, b, row))
+                    hits.append((distance, b, row, False))
             hits.sort(key=lambda hit: hit[0])
             if hits and (len(hits) == 1 or hits[0][0] < hits[1][0]):
-                distance, box, row = hits[0]
-                if partner and clean(box.name) == partner:
+                distance, box, row, needs_switch = hits[0]
+                if needs_switch:
                     if not self.menu():
                         break
-                    return self.switch_skill(row, name)
+                    return self.switch_skill(row, name, partner)
                 if distance:
                     self.t.log_info(f"技能模糊匹配「{box.name}」→「{name}」，相差 {distance} 字")
                 return box
@@ -303,9 +327,14 @@ class BattlePlayer:
 
             def same_skill():
                 if self.menu():
-                    return next((b for b in self.t.read(360, 125, 940, 514)
+                    target = clean(name)
+                    partner = self.partners.get((role, target))
+                    candidates = (self.skill_titles() if partner else
+                                  enumerate(self.t.read(360, 125, 940, 514)))
+                    return next((b for row, b in candidates
                                  if clean(b.name) == clean(box.name)
-                                 and abs(b.y - box.y) < box.height and abs(b.x - box.x) < box.width), None)
+                                 and abs(b.y - box.y) < box.height and abs(b.x - box.x) < box.width
+                                 and (not partner or self.visible_skill(row, b, target, partner) == target)), None)
 
             click_skill(box)
             if retry:
