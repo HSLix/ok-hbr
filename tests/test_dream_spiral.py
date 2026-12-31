@@ -9,6 +9,98 @@ from dream_spiral import CardScreen, DreamSpiralTask, FLOORS, SOURCES
 
 
 class DreamSpiralTests(unittest.TestCase):
+    @patch("dream_spiral_cards.monotonic")
+    def test_maximum_retries_but_resource_confirmation_is_sent_once(self, clock):
+        t = self.task
+        clock.return_value = 0
+        t.text_at.return_value = "请选择要使用的道具"
+        t.confirm_stamina = Mock(return_value=True)
+        t.multiplier_dialog = Mock(return_value=True)
+        t.at_maximum = Mock(return_value=False)
+        t.matched_cost = Mock(side_effect=[None, None, 5])
+        t.team_visible = Mock(return_value=False)
+
+        def poll(fn, **kwargs):
+            for _ in range(12):
+                clock.return_value += 6
+                if result := fn():
+                    return result
+
+        t.wait_for_screen = poll
+        with self.assertRaisesRegex(RuntimeError, "队伍确认"):
+            t.deploy_spiral("体力石")
+        self.assertEqual(t.tap.call_args_list, [call(977, 512)] * 3 + [call(802, 618)])
+
+    @patch("dream_spiral_cards.monotonic")
+    def test_normal_retried_only_while_option_visible(self, clock):
+        t = self.task
+        clock.return_value = 0
+        def read(*region):
+            if region == (544, 34, 642, 80):
+                return "NORMAL"
+            return "AUTOON" if t.tap.call_count >= 4 else "AUTOOFF"
+
+        def poll(fn, **kwargs):
+            for _ in range(6):
+                clock.return_value += 6
+                if result := fn():
+                    return result
+
+        t.text_at.side_effect = read
+        t.wait_for_screen = poll
+        t.start_normal()
+        self.assertEqual(t.tap.call_args_list, [call(462, 57)] + [call(595, 57)] * 3)
+
+    def test_again_prompt_never_resubmitted_on_timeout(self):
+        screen = Mock()
+        t = self.task
+        t.on_home.return_value = False
+        screen.retry_prompt.return_value = True
+        t.wait_for_screen = lambda fn, **kw: next((r for _ in range(8) if (r := fn())), None)
+        with self.assertRaisesRegex(RuntimeError, "重复提交"):
+            t.next_round(screen, "51F~", "体力石")
+        screen.click_button.assert_called_once()
+
+    def test_result_accepts_transition_after_last_retry(self):
+        t = self.task
+        screen = Mock()
+        t.sleep = Mock()
+        t.on_home.side_effect = lambda: screen.advance_result.call_count == 6
+        t.prepare_team = Mock(return_value=True)
+        screen.battle_menu_visible.return_value = False
+        screen.retry_prompt.return_value = False
+        screen.result_visible.return_value = True
+        screen.advance_result.return_value = "下一步"
+        self.assertTrue(t.next_round(screen, "51F~", "体力石"))
+        self.assertEqual(screen.advance_result.call_count, 6)
+        self.assertEqual(t.sleep.call_args_list, [call(3)] * 6)
+        t.prepare_team.assert_called_once()
+
+    def test_login_lottery_skips_then_checks_next_frame(self):
+        t = self.task
+        t.check_dialogs = Mock()
+        t.sleep = Mock()
+        t.read = Mock(side_effect=[[], [], [SimpleNamespace(name="扭蛋")], [SimpleNamespace(name="SKIP")]])
+        t.wait_until = lambda check, **kwargs: check() or check()
+        condition = Mock(side_effect=[None, "探索"])
+        self.assertEqual(DreamSpiralTask.wait_for_screen(t, condition), "探索")
+        self.assertEqual(condition.call_count, 2)
+        t.tap.assert_called_once_with(1184, 46)
+
+    def test_rollover_reward_waits_for_animation_and_yields_to_exploration(self):
+        t = self.task
+        t.check_dialogs = Mock()
+        t.handle_login_bonus = Mock(return_value=False)
+        t.reward_state = Mock(side_effect=["animation", "ready"])
+        t.sleep = Mock()
+        t.click = Mock()
+        t.wait_until = lambda check, **kwargs: check() or check() or check()
+        condition = Mock(side_effect=[None, None, "探索"])
+        self.assertEqual(DreamSpiralTask.wait_for_screen(t, condition), "探索")
+        t.click.assert_called_once_with(.5, .5, name="登录奖励", down_time=.1)
+        self.assertEqual(t.sleep.call_args_list, [call(.5), call(2)])
+        self.assertEqual(t.handle_login_bonus.call_count, 2)
+
     def setUp(self):
         t = self.task = DreamSpiralTask(executor=Mock(), app=None)
         t.config = t.default_config.copy()
@@ -203,7 +295,8 @@ class DreamSpiralTests(unittest.TestCase):
         self.task.check_dialogs()
         self.task.tap.assert_not_called()
 
-    def test_extra_battle_claims_identical_drops(self):
+    @patch("dream_spiral_cards.monotonic", side_effect=[0, 0, 3, 3, 4, 4])
+    def test_extra_battle_claims_identical_drops(self, clock):
         self.prepare_rewards(["已获取冰霜戒指"] * 2 + ["已获取光辉戒指"] + [None] * 4)
         self.task.manual_rewards = True
         self.task.check_dialogs()
@@ -221,7 +314,8 @@ class DreamSpiralTests(unittest.TestCase):
             t.tap.assert_called_once_with(1078, 90)
             self.assertEqual(t.reward_notice.call_count, 2)
 
-    def test_talent_pages_use_only_right_panel_heading(self):
+    @patch("dream_spiral_cards.monotonic", side_effect=[0, 0, 3, 3])
+    def test_talent_pages_use_only_right_panel_heading(self, clock):
         t = self.task
         self.prepare_rewards([None] * 3)
         titles = iter(["获取潜在天赋", "获取潜在天赋", "潜在天赋"])
@@ -248,11 +342,35 @@ class DreamSpiralTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "超过 50"):
             self.task.check_dialogs()
 
-    def test_stuck_auto_reward_clicks_only_once(self):
-        self.prepare_rewards(["已获取冰霜戒指"] * 16)
+    @patch("dream_spiral_cards.monotonic")
+    def test_stuck_auto_reward_stops_after_five_retries(self, clock):
+        self.prepare_rewards(["已获取冰霜戒指"] * 40)
+        clock.return_value = 0
+        self.task.sleep.side_effect = lambda seconds: setattr(clock, "return_value", clock.return_value + seconds)
+        times = []
+        self.task.tap.side_effect = lambda *args: times.append(clock.return_value)
         with self.assertRaisesRegex(RuntimeError, "未关闭"):
             self.task.check_dialogs()
-        self.task.tap.assert_called_once_with(640, 360)
+        self.assertEqual(len(times), 6)
+        self.assertTrue(all(b - a >= 3 for a, b in zip(times, times[1:])))
+
+    @patch("dream_spiral_cards.monotonic")
+    def test_skip_rechecks_after_delay_and_resets_on_new_page(self, clock):
+        t = self.task
+        t.login_lottery_visible = Mock(return_value=True)
+        t.sleep = Mock()
+        for second in range(18):
+            clock.return_value = second
+            self.assertTrue(t.skip_login_lottery())
+        self.assertEqual(t.tap.call_args_list, [call(1184, 46)] * 6)
+        clock.return_value = 18
+        with self.assertRaisesRegex(RuntimeError, "补点 5 次"):
+            t.skip_login_lottery()
+        t.login_lottery_visible.return_value = False
+        self.assertFalse(t.skip_login_lottery())
+        t.login_lottery_visible.return_value = True
+        self.assertTrue(t.skip_login_lottery())
+        self.assertEqual(t.tap.call_count, 7)
 
     @patch("dream_spiral.CardScreen.run")
     def test_default_deploys_and_starts_normal(self, monitor):
@@ -265,7 +383,7 @@ class DreamSpiralTests(unittest.TestCase):
         t.text_at.side_effect = ["51F～", "挑战", "请选择要使用的道具", "体力石", "99",
                                  "", "已选择", "体力石", "OK", "奖励倍率", "体力石", "OK",
                                  "奖励倍率", "体力石", "OK", "消耗数5", "×5", "出击", "一键自动编队",
-                                 "AUTOOFF", "NORMAL"]
+                                 "AUTOOFF", "NORMAL", "AUTOON"]
         t.run_task()
         monitor.assert_called_once()
         t.open_dungeon.assert_called_once_with("梦幻螺旋")
@@ -273,7 +391,7 @@ class DreamSpiralTests(unittest.TestCase):
         self.assertEqual(t.tap.call_args_list, [call(834, 580), call(527, 350), call(824, 584),
                                                 call(977, 512), call(802, 618), call(640, 660),
                                                 call(462, 57), call(595, 57)])
-        t.text_at.assert_called_with(544, 34, 642, 80)
+        t.text_at.assert_called_with(400, 34, 525, 80)
 
     def test_auto_timeout_does_not_retry_deployment(self):
         t = self.task
@@ -295,22 +413,22 @@ class DreamSpiralTests(unittest.TestCase):
                 self.task.start_normal()
         self.task.tap.assert_not_called()
 
-    @patch("dream_spiral.monotonic", side_effect=[0, 1, 2, 2])
+    @patch("dream_spiral.monotonic", side_effect=[0, 1, 3, 3])
     def test_retry_missed_auto_off_click(self, clock):
         t = self.task
         t.wait_for_screen = lambda condition, **kwargs: any(condition() for _ in range(3))
-        t.text_at.side_effect = ["AUTOOFF", "", "", "AUTOOFF", "NORMAL"]
+        t.text_at.side_effect = ["AUTOOFF", "", "", "AUTOOFF", "NORMAL", "AUTOON"]
         t.start_normal()
         self.assertEqual(t.tap.call_args_list, [call(462, 57), call(462, 57), call(595, 57)])
 
-    @patch("dream_spiral.monotonic", side_effect=[0, 2, 4, 4, 6, 6])
-    def test_retry_requires_auto_off_and_stops_after_three_clicks(self, clock):
+    @patch("dream_spiral.monotonic", side_effect=[0, 3, 6, 6, 9, 9, 12, 12, 15, 15, 18, 18])
+    def test_retry_requires_auto_off_and_stops_after_five_retries(self, clock):
         t = self.task
-        t.wait_for_screen = lambda condition, **kwargs: any(condition() for _ in range(4))
-        t.text_at.side_effect = ["AUTOOFF", "", "AUTOON", "", "AUTOOFF", "", "AUTOOFF", ""]
+        t.wait_for_screen = lambda condition, **kwargs: any(condition() for _ in range(7))
+        t.text_at.side_effect = ["AUTOOFF", "", "AUTOON"] + ["", "AUTOOFF"] * 5 + [""]
         with self.assertRaisesRegex(RuntimeError, "NORMAL"):
             t.start_normal()
-        self.assertEqual(t.tap.call_args_list, [call(462, 57)] * 3)
+        self.assertEqual(t.tap.call_args_list, [call(462, 57)] * 6)
 
     def test_never_select_full(self):
         self.task.text_at.side_effect = ["AUTOOFF", "FULL"]

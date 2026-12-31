@@ -6,6 +6,29 @@ from dream_spiral_cards import Card, CardScreen, OPTIONS, Strategy, parse_card
 
 
 class EnergyTests(unittest.TestCase):
+    def test_unconfirmed_zero_preempts_inventory_and_auto(self):
+        s = self.screen
+        self.strategy.config.update({"能量耗尽后再战5次": True, "自动选卡": True})
+        s.exploring = Mock(return_value=True)
+        s.text.side_effect = lambda *r: "0/100能量" if r == (42, 13, 330, 75) else ""
+        s.exploration_auto = Mock(side_effect=["AUTOON", "AUTOOFF"])
+        self.task.wait_for_screen.side_effect = lambda fn, **kw: fn()
+        self.assertTrue(s.run(self.strategy, True))
+        self.task.tap.assert_called_once_with(462, 57)
+        s.retreat_to_floors.assert_called_once()
+        self.task.start_normal.assert_not_called()
+
+    def test_defeat_stops_batch_and_clears_progress(self):
+        s = self.screen
+        self.task.energy_progress = 4
+        s.text.side_effect = lambda *r: {(875, 362, 1025, 425): "战败惩罚",
+                                         (750, 100, 1130, 180): "讨伐分数明细"}.get(r, "")
+        self.task.wait_for_screen.side_effect = lambda fn, **kw: fn()
+        s.retreat_destination = Mock(return_value="战斗菜单")
+        self.assertFalse(s.run(self.strategy, True))
+        self.task.tap.assert_called_once_with(640, 600)
+        self.assertIsNone(self.task.energy_progress)
+
     def setUp(self):
         self.task = Mock()
         self.task.require.side_effect = lambda fn, msg, *args: fn() or self.fail(msg)
@@ -255,9 +278,29 @@ class EnergyTests(unittest.TestCase):
 
 
 class RetreatTests(unittest.TestCase):
+    @patch("dream_spiral_cards.monotonic")
+    def test_retry_limit_still_accepts_late_success(self, clock):
+        clock.return_value = 0
+        click = Mock()
+        target = Mock(return_value=None)
+        check = self.screen.retry_while_waiting(target, lambda: "菜单", click)
+        for second in range(1, 50):
+            clock.return_value = second
+            self.assertIsNone(check())
+            self.assertEqual(click.call_count, min(second // 3, 5))
+        self.assertEqual(click.call_args_list, [call("菜单")] * 5)
+        target.return_value = "撤退"
+        self.assertEqual(check(), "撤退")
+
     def setUp(self):
         self.task = Mock()
-        self.task.require.side_effect = lambda fn, msg, *args: fn() or self.fail(msg)
+        def require(fn, msg, *args):
+            for _ in range(4):
+                if result := fn():
+                    return result
+            raise RuntimeError(msg)
+
+        self.task.require.side_effect = require
         self.screen = CardScreen(self.task)
 
     @patch("dream_spiral_cards.monotonic")
@@ -267,11 +310,11 @@ class RetreatTests(unittest.TestCase):
         source = Mock(side_effect=[None, "菜单"])
         target = Mock(return_value=None)
         check = self.screen.retry_while_waiting(target, source, click)
-        for second in (1, 5, 9):
+        for second in (1, 3, 5):
             clock.return_value = second
             self.assertIsNone(check())
         click.assert_not_called()
-        clock.return_value = 10
+        clock.return_value = 6
         self.assertIsNone(check())
         clock.return_value = 15
         target.return_value = "撤退"
@@ -302,7 +345,7 @@ class RetreatTests(unittest.TestCase):
         screen, task = self.screen, self.task
         screen.exploration_auto = Mock(return_value="AUTOOFF")
         screen.exploring = Mock(return_value=True)
-        screen.text = Mock(side_effect=["菜单", "要返回吗？"])
+        screen.text = Mock(side_effect=["", "", "菜单", "要返回吗？"])
         retreat_box = SimpleNamespace(name="撤退", x=600, y=300, width=100, height=40)
         ok_box = SimpleNamespace(name="OK", x=2000, y=1500, width=100, height=40)
         screen.button = Mock(side_effect=lambda label, region: {"撤退": retreat_box, "OK": ok_box}[label])
@@ -355,6 +398,7 @@ class RestStopTests(unittest.TestCase):
         task.wait_until.side_effect = lambda fn, **kw: fn() or fn()
         screen = CardScreen(task)
         screen.energy_notice = Mock(return_value=False)
+        screen.defeat_visible = Mock(return_value=False)
         screen.text = Mock(side_effect=["", "", "", "点击画面继续", "战斗奖励BATTLERESULT", "获取道具"])
         self.assertTrue(screen.finish_manual_battle())
         task.wait_for_screen.assert_not_called()
@@ -402,6 +446,7 @@ class RestStopTests(unittest.TestCase):
                 task.wait_for_screen.side_effect = lambda fn, **kw: fn()
                 screen = CardScreen(task)
                 screen.road_rounds = ["道中"]
+                screen.defeat_visible = Mock(return_value=False)
                 screen.run_road_battle = Mock()
                 screen.finish_manual_battle = Mock(return_value=False)
                 screen.text = Mock(side_effect=["", "", "休息目标地点", "休息目标地点", "能量回复+5",
@@ -442,7 +487,7 @@ class RestStopTests(unittest.TestCase):
         self.assertEqual(task.tap.call_args_list, [call(633, 257)] * 2)
         self.assertEqual(screen.text.call_count, 2)
 
-    def test_rest_stops_after_five_attempts(self):
+    def test_rest_stops_after_five_retries(self):
         task = Mock()
         task.wait_for_screen.return_value = False
         screen = CardScreen(task)
@@ -450,8 +495,8 @@ class RestStopTests(unittest.TestCase):
         screen.text = Mock(return_value="能量恢复")
         with self.assertRaisesRegex(RuntimeError, "仍停留"):
             screen.recover_energy()
-        self.assertEqual(task.tap.call_args_list, [call(633, 257)] * 5)
-        self.assertEqual([c.kwargs["time_out"] for c in task.wait_for_screen.call_args_list], [3] * 5)
+        self.assertEqual(task.tap.call_args_list, [call(633, 257)] * 6)
+        self.assertEqual([c.kwargs["time_out"] for c in task.wait_for_screen.call_args_list], [3] * 6)
 
     def test_rest_retry_checks_page_and_option_again(self):
         for still_resting in (True, False):
@@ -477,6 +522,29 @@ class RestStopTests(unittest.TestCase):
 
 
 class ForkTests(unittest.TestCase):
+    @patch("dream_spiral_cards.monotonic")
+    def test_random_road_retries_same_option(self, clock):
+        task = Mock()
+        screen = CardScreen(task)
+        screen.fork = lambda: task.precise_click.call_count < 3
+        task.read.return_value = [
+            SimpleNamespace(name=name, x=500, y=y, width=300, height=40)
+            for name, y in [("闪耀着光芒的道路", 255), ("普通道路", 440)]]
+        clock.return_value = 0
+
+        def poll(check, message):
+            for _ in range(4):
+                clock.return_value += 6
+                if check():
+                    return True
+            self.fail(message)
+
+        task.require.side_effect = poll
+        with patch("dream_spiral_cards.random.choice", side_effect=lambda roads: roads[-1]) as choose:
+            screen.choose_road("随机")
+        choose.assert_called_once()
+        self.assertEqual(task.precise_click.call_args_list, [call(650, 460)] * 3)
+
     def test_random_can_skip_glowing_road(self):
         task = Mock()
         task.read.return_value = [
@@ -618,6 +686,19 @@ class StrategyTests(unittest.TestCase):
         screen.refresh(self.s)
         self.assertEqual(t.tap.call_args_list, [call(382, 153), call(1150, 153)])
 
+    def test_refresh_never_repeats_when_card_changed_or_unreadable(self):
+        for observed in (self.crt, None):
+            t = Mock(config=OPTIONS)
+            t.require.side_effect = lambda fn, msg: fn() or self.fail(msg)
+            t.wait_for_screen.side_effect = lambda fn, **kw: fn()
+            screen = CardScreen(t)
+            screen.offers = Mock(return_value=[self.morale, self.faith, Card("忽略")])
+            screen.choice = screen.choice_buttons_visible = Mock(return_value=True)
+            screen.can_refresh = Mock(return_value=True)
+            screen.card = Mock(side_effect=[observed, self.crt])
+            self.assertEqual(screen.refresh(self.s)[2], self.crt)
+            t.tap.assert_called_once_with(1150, 153)
+
     def test_refresh_missed_click_and_unreadable_result_keep_other_cards(self):
         for spent, result in [(True, self.crt), (False, Card("忽略")), (True, None)]:
             with self.subTest(spent=spent, result=result):
@@ -628,11 +709,11 @@ class StrategyTests(unittest.TestCase):
                 screen.offers = Mock(return_value=[self.morale, self.faith, Card("忽略")])
                 screen.choice = Mock(return_value=True)
                 screen.choice_buttons_visible = Mock(return_value=True)
-                screen.can_refresh = Mock(side_effect=[True, True, True, not spent, not spent])
-                screen.card = Mock(return_value=result)
+                screen.can_refresh = Mock(side_effect=[True, True, True] + [not spent] * 10)
+                screen.card = Mock(side_effect=[Card("忽略")] * (1 if spent else 6) + [result])
                 cards = screen.refresh(self.s)
                 self.assertEqual(cards, [self.morale, self.faith, result or Card("忽略")])
-                self.assertEqual(t.tap.call_args_list, [call(1150, 153)] * 2)
+                self.assertEqual(t.tap.call_args_list, [call(1150, 153)] * (2 if spent else 6))
 
     def test_full_permanent_slots_skip_refresh_and_discard(self):
         self.s.done.update(["士气", "信念"])
@@ -676,20 +757,32 @@ class StrategyTests(unittest.TestCase):
             self.s.sync(self.base + [buff], [self.crt])
             self.assertFalse(self.s.upgrades_only())
 
-    def test_activate_icon_and_retry_on_same_detail(self):
+    @patch("dream_spiral_cards.monotonic")
+    def test_activate_icon_and_retry_on_same_detail(self, clock):
+        clock.return_value = 0
         screen = CardScreen(Mock())
         screen.text = Mock(side_effect=["", "中发动"])
         self.assertTrue(screen.activate_visible())
-        screen.t.require.side_effect = lambda fn, msg: self.assertTrue(fn(), msg)
-        screen.choice = Mock(return_value=True)
+        def poll(fn, msg):
+            for _ in range(8):
+                clock.return_value += 6
+                if fn():
+                    return True
+            raise RuntimeError(msg)
+
+        screen.t.require.side_effect = poll
+        screen.choice = Mock(side_effect=lambda: screen.t.tap.call_count < 2)
         screen.choice_buttons_visible = Mock(return_value=False)
-        screen.card = Mock(side_effect=[self.faith, self.faith, self.morale])
+        screen.card = Mock(return_value=self.faith)
         screen.activate_visible = Mock(return_value=True)
         screen.activate(self.faith, None)
         self.assertEqual(screen.t.tap.call_args_list, [call(909, 452)]*2)
-        screen.card = Mock(return_value=self.faith)
-        with self.assertRaisesRegex(RuntimeError, "两次点击"):
+        screen.t.tap.reset_mock()
+        screen.choice = Mock(return_value=True)
+        screen.card = Mock(side_effect=[self.faith] + [self.morale] * 8)
+        with self.assertRaisesRegex(RuntimeError, "未退出"):
             screen.activate(self.faith, None)
+        screen.t.tap.assert_called_once_with(909, 452)
 
     def test_replacing_reads_full_prompt(self):
         screen = CardScreen(Mock())
@@ -737,7 +830,7 @@ class StrategyTests(unittest.TestCase):
                 (self.base, 197),
                 ([self.crt, second], 300), (self.base + [second], 197)])
             screen.refresh = Mock(return_value=[second, first, self.crt])
-            screen.choice = Mock(side_effect=[True, False])
+            screen.choice = Mock(side_effect=[True, True, False])
             screen.choice_buttons_visible = Mock(return_value=False)
             screen.card = Mock(return_value=second)
             screen.activate_visible = Mock(return_value=True)

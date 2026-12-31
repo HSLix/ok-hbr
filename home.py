@@ -30,6 +30,7 @@ class NetworkDisconnected(RuntimeError):
 
 class HomeTask(BaseTask):
     AUTO_REWARD_LIMIT = 0
+    DIALOG_GUARD = None
     manual_rewards = False
 
     @property
@@ -144,6 +145,7 @@ class HomeTask(BaseTask):
                 return box.x + box.width // 2, box.y + box.height // 2
 
     def check_dialogs(self, frame=None):
+        guard = self.DIALOG_GUARD() if self.DIALOG_GUARD else None
         dismissed = set()
         last_reward = None
         rechecks = 0
@@ -159,7 +161,7 @@ class HomeTask(BaseTask):
             # 奖励切换时可能短暂黑屏，也可能仍显示上一张。等新画面再判断，避免连点。
             if self.AUTO_REWARD_LIMIT and title and not limited and not tutorial:
                 # 自动探索会自行切换奖励，同名掉落也可能隔几张再次出现。
-                if self.manual_rewards or title != last_reward:
+                if title != last_reward:
                     auto_rewards += 1
                     if auto_rewards > self.AUTO_REWARD_LIMIT:
                         raise RuntimeError(f"连续奖励弹窗超过 {self.AUTO_REWARD_LIMIT} 次：{title}")
@@ -169,23 +171,20 @@ class HomeTask(BaseTask):
                         self.log_info(f"等待奖励自动关闭（{auto_rewards}）：{title}")
                 rechecks = 0
                 reward_frames += 1
-                if self.manual_rewards:
-                    self.log_info(f"手动领取奖励（{auto_rewards}）：{title}")
-                    self.tap(640, 360)
-                    self.sleep(.5)
-                elif reward_frames == 6:
-                    self.log_info(f"奖励仍未关闭，点击一次：{title}")
-                    self.tap(640, 360)
-                elif reward_frames >= 16:
-                    raise RuntimeError(f"奖励弹窗未关闭：{title}")
+                if self.manual_rewards or reward_frames >= 6:
+                    if not guard or guard.allow(self, title):
+                        self.log_info(f"领取奖励（{auto_rewards}）：{title}")
+                        self.tap(640, 360)
                 self.sleep(.5)
             elif last_reward and not limited and (not title or title == last_reward) and rechecks < 3:
                 rechecks += 1
                 self.sleep(0.35)
             elif not title:
                 return frame
-            elif title in dismissed or len(dismissed) >= 3:
+            elif (title in dismissed and not guard) or (title not in dismissed and len(dismissed) >= 3):
                 raise RuntimeError(f"弹窗未关闭或连续出现过多：{title}，停止操作")
+            elif guard and not guard.allow(self, title):
+                pass  # 等到补点间隔结束，下方重新取帧确认弹窗。
             else:
                 dismissed.add(title)
                 last_reward = None if limited or tutorial else title

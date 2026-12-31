@@ -132,6 +132,12 @@ class BattlePlayer:
 
     def select(self, slot):
         self.key(slot)
+        retry = getattr(type(self.t), "retry_transition", None)
+        if retry:
+            opened = retry(self.menu, lambda: self.ready() and not self.menu(),
+                           lambda _: self.key(slot))
+            self.wait(opened, f"未打开 {slot} 号位技能栏", 22)
+            return
         # 鬼神化动画可能吞掉按键。只有回到指令界面且技能栏仍未打开才补按一次。
         retried = False
 
@@ -180,20 +186,40 @@ class BattlePlayer:
         if name in ("普攻", "通常攻击", "普通攻击", "指挥行动"):
             return
         self.select(slot)
+        selected = self.ready
+        retry = getattr(type(self.t), "retry_transition", None)
         if name == "鬼神化":
             self.wait(lambda: name in self.t.text_at(550, 18, 734, 92), "未找到顶部鬼神化")
             self.check_focus()
             self.t.tap(633, 54)
+            if retry:
+                def press_special(_):
+                    self.check_focus()
+                    self.t.tap(633, 54)
+
+                selected = retry(self.ready, lambda: self.menu() and name in self.t.text_at(550, 18, 734, 92),
+                                 press_special)
         elif clean(name) in ("魔界骑兵起动", "魔界骑兵启动"):
             self.key("alt")
             self.wait(self.menu, "特殊技能未进入确认状态")
             self.key("enter")
         else:
             box = self.find_skill(name, role)
-            self.check_focus()
-            self.t.precise_click(box.x + box.width // 2, box.y + box.height // 2)
+            def click_skill(item):
+                self.check_focus()
+                self.t.precise_click(item.x + item.width // 2, item.y + item.height // 2)
+
+            def same_skill():
+                if self.menu():
+                    return next((b for b in self.t.read(360, 125, 940, 514)
+                                 if clean(b.name) == clean(box.name)
+                                 and abs(b.y - box.y) < box.height and abs(b.x - box.x) < box.width), None)
+
+            click_skill(box)
+            if retry:
+                selected = retry(self.ready, same_skill, click_skill)
         self.t.sleep(.4)
-        self.wait(self.ready, f"未确认「{name}」选择完成", 15)
+        self.wait(selected, f"未确认「{name}」选择完成", 22 if retry else 15)
 
     def overdrive(self, level):
         self.key("o")

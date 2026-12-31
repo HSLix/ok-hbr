@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import cv2
 
 from app_notifications import REMINDER_TITLE
-from daily_stamina import normalize
+from daily_stamina import MAX_RECLICKS, RETRY_INTERVAL, normalize
 from battle_player import BattleError, BattlePlayer
 
 ROAD_PRIORITY = "优先光芒道路（黄金跳虫）"
@@ -199,9 +199,37 @@ SLOTS = (256, 640, 1024)
 HELD_X = (302, 527, 752, 977)
 
 
+class RepeatGuard:
+    """同一提示在外层事件循环中反复出现时，沿用上次点击的计数。"""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.page = None
+        self.count = 0
+        self.next_click = 0
+
+    def allow(self, task, page):
+        if page != self.page:
+            self.reset()
+            self.page = page
+        delay = self.next_click - monotonic()
+        if delay > 0:
+            task.sleep(delay)
+            # 等待后由外层重新取帧，不能直接点旧坐标。
+            return False
+        if self.count > MAX_RECLICKS:
+            raise RuntimeError(f"{page} 补点 {MAX_RECLICKS} 次后仍未关闭")
+        self.count += 1
+        self.next_click = monotonic() + RETRY_INTERVAL
+        return True
+
+
 class CardScreen:
     def __init__(self, task):
         self.t = task
+        self.continue_guard = RepeatGuard()
         self.rounds = None
         self.road_rounds = None
         self.energy_battles = None
@@ -242,6 +270,16 @@ class CardScreen:
         return ("讨伐分数明细" in self.text(750, 100, 1130, 180)
                 and "点击画面继续" in self.text(1000, 640, 1280, 720))
 
+    def defeat_visible(self):
+        return ("战败惩罚" in self.text(875, 362, 1025, 425)
+                and "讨伐分数明细" in self.text(750, 100, 1130, 180))
+
+    def finish_defeat(self):
+        self.t.energy_progress = None
+        self.t.log_info("梦幻螺旋战败，确认奖励后停止刷取")
+        self.finish_reward("战败")
+        return False
+
     def floor_selection_visible(self):
         return (self.t.text_at(95, 10, 250, 55) == "梦幻螺旋"
                 and bool(self.t.visible_floors()))
@@ -261,6 +299,8 @@ class CardScreen:
         stopping = False
 
         def event():
+            if self.defeat_visible():
+                return "战败"
             if self.energy_notice():
                 return "能量耗尽"
             auto = self.exploration_auto()
@@ -275,7 +315,16 @@ class CardScreen:
             return self.continue_prompt() or ("撤退" if auto == "AUTOOFF" else None)
 
         while True:
-            state = self.t.require(event, "撤退前未确认探索 AUTO OFF 或可处理的事件")
+            check = event
+            if stopping:
+                check = self.retry_while_waiting(event,
+                    lambda: self.exploration_auto() == "AUTOON" and self.exploring(),
+                    lambda _: self.t.tap(462, 57))
+            state = self.t.require(check, "撤退前未确认探索 AUTO OFF 或可处理的事件")
+            if state not in ("战斗奖励", "点击画面继续"):
+                self.continue_guard.reset()
+            if state == "战败":
+                return self.finish_defeat()
             if state == "撤退":
                 return self.retreat_to_floors()
             stopping = state == "关闭探索"
@@ -296,19 +345,25 @@ class CardScreen:
     @staticmethod
     def retry_while_waiting(target, source, click):
         # 共用外层 require 的截止时间。只在原界面仍可确认时补点。
-        next_check = monotonic() + 5
+        next_check = monotonic() + RETRY_INTERVAL
+        remaining = MAX_RECLICKS
 
         def check():
-            nonlocal next_check
+            nonlocal next_check, remaining
             result = target()
-            if not result and monotonic() >= next_check:
+            if not result and remaining and monotonic() >= next_check:
                 control = source()
                 if control:
                     click(control)
-                next_check = monotonic() + 5
+                    remaining -= 1
+                next_check = monotonic() + RETRY_INTERVAL
             return result
 
         return check
+
+    def wait_after_tap(self, target, source, position, message):
+        return self.t.require(self.retry_while_waiting(target, source,
+                              lambda _: self.t.tap(*position)), message)
 
     def dismiss_energy_notice(self):
         self.t.require(self.energy_notice, "未确认能量耗尽提示")
@@ -317,12 +372,6 @@ class CardScreen:
                                                 lambda _: self.t.tap(640, 552)), "能量耗尽提示未关闭")
 
     def retreat_to_floors(self):
-        if self.exploration_auto() != "AUTOOFF":
-            raise RuntimeError("未确认探索 AUTO OFF，停止主动撤退")
-        if not self.exploring() or "菜单" not in self.text(36, 636, 176, 706):
-            raise RuntimeError("未找到探索页面左下角菜单")
-        self.t.log_info("探索结束：主动撤退")
-        self.t.tap(109, 635)
         def menu_visible():
             return (self.exploration_auto() == "AUTOOFF" and self.exploring()
                     and "菜单" in self.text(36, 636, 176, 706))
@@ -334,6 +383,9 @@ class CardScreen:
             return ("要返回吗" in self.text(512, 298, 773, 383)
                     and self.button("OK", (687, 502, 935, 603)))
 
+        self.t.require(menu_visible, "未确认探索 AUTO OFF 或未找到探索页面左下角菜单")
+        self.t.log_info("探索结束：主动撤退")
+        self.t.tap(109, 635)
         self.t.require(self.retry_while_waiting(retreat_button, menu_visible, lambda _: self.t.tap(109, 635)),
                        "打开菜单后未找到撤退选项")
         self.click_button("撤退", (244, 100, 342, 166))
@@ -345,12 +397,15 @@ class CardScreen:
         self.click_button("OK", (687, 502, 935, 603))
         self.t.require(self.retry_while_waiting(self.retreat_reward_visible, confirmation, self.click_box),
                        "确认主动撤退后未进入奖励结算页", 60)
-        self.t.log_info("确认撤退奖励并继续")
+        return self.finish_reward("撤退")
+
+    def finish_reward(self, reason):
+        self.t.log_info(f"确认{reason}奖励并继续")
         self.t.tap(640, 600)
         destination = self.t.require(self.retry_while_waiting(
                                      self.retreat_destination, self.retreat_reward_visible,
                                      lambda _: self.t.tap(640, 600)),
-                                     "确认撤退奖励后未返回梦幻螺旋关卡页面或战斗菜单", 120)
+                                     f"确认{reason}奖励后未返回梦幻螺旋关卡页面或战斗菜单", 120)
         self.t.log_info(f"已返回{destination}，本次探索完成")
         return True
 
@@ -379,6 +434,8 @@ class CardScreen:
             return "点击画面继续"
 
     def click_continue(self, page):
+        if not self.continue_guard.allow(self.t, page):
+            return
         self.t.log_info(f"梦幻螺旋：{page}")
         self.t.tap(640, 360 if page == "战斗奖励" else 597)
         self.t.sleep(1)
@@ -393,15 +450,23 @@ class CardScreen:
                 return "已关闭弹窗"
             if self.energy_notice():
                 return "能量耗尽"
+            if self.defeat_visible():
+                return "战败"
             page = self.continue_prompt()
             if not page:
+                if self.t.handle_rollover_dialog() is True:
+                    return "已关闭弹窗"
                 self.t.sleep(.5)
             return page
 
         for _ in range(50):
             page = self.t.wait_until(prompt, time_out=1800, settle_time=0)
+            if page not in ("战斗奖励", "点击画面继续"):
+                self.continue_guard.reset()
             if page == "已关闭弹窗":
                 continue
+            if page == "战败":
+                return self.finish_defeat()
             if page == "能量耗尽":
                 return True
             if not page:
@@ -413,7 +478,7 @@ class CardScreen:
         raise RuntimeError("战后继续提示持续出现，停止点击")
 
     def recover_energy(self):
-        for attempt in range(1, 6):
+        for attempt in range(1, MAX_RECLICKS + 2):
             if not self.rest_stop():
                 if attempt > 1:
                     return
@@ -422,9 +487,9 @@ class CardScreen:
                 raise RuntimeError("未确认休息目标地点的能量恢复选项")
             self.t.log_info(f"休息目标地点：能量恢复，第 {attempt} 次尝试")
             self.t.tap(633, 257)
-            if self.t.wait_for_screen(lambda: not self.rest_stop(), time_out=3, settle_time=0):
+            if self.t.wait_for_screen(lambda: not self.rest_stop(), time_out=RETRY_INTERVAL, settle_time=0):
                 return
-        raise RuntimeError("尝试选择能量恢复 5 次后仍停留在休息目标地点")
+        raise RuntimeError(f"选择能量恢复并补点 {MAX_RECLICKS} 次后仍停留在休息目标地点")
 
     def battle_auto_state(self):
         state = self.text(185, 15, 315, 69).replace("0", "O")
@@ -436,14 +501,16 @@ class CardScreen:
         state = self.t.require(self.battle_auto_state, "未确认战斗 AUTO 状态")
         if state == "AUTOON":
             self.t.tap(250, 42)
-            self.t.require(lambda: self.battle_auto_state() == "AUTOOFF", "未确认战斗 AUTO 已关闭")
+            self.wait_after_tap(lambda: self.battle_auto_state() == "AUTOOFF",
+                                lambda: self.battle_auto_state() == "AUTOON",
+                                (250, 42), "未确认战斗 AUTO 已关闭")
         self.t.log_info("战斗 AUTO 已关闭")
 
     def battle_finished(self):
         # 排轴只观察，退出后由结算流程按弹窗类型点击。
         return (self.t.spiral_reward_banner() or self.continue_prompt()
                 or self.t.talent_dialog_visible() or self.t.crystal_dialog_visible()
-                or self.t.reward_notice() or self.energy_notice())
+                or self.t.reward_notice() or self.energy_notice() or self.defeat_visible())
 
     def road_finished(self):
         # 普通战斗可能直接回到探索或选卡，不一定显示 Boss 的结算提示。
@@ -492,6 +559,8 @@ class CardScreen:
         def ended():
             if self.road_finished():
                 return True
+            if self.t.handle_rollover_dialog() is True:
+                return False
             self.t.sleep(.5)
 
         if not self.t.wait_until(ended, time_out=1800, settle_time=0):
@@ -518,24 +587,24 @@ class CardScreen:
                 return "FULL"
 
         # 入场动画期间按钮已可见，但点击可能尚未生效。每次重试前重新确认开关。
-        for attempt in range(1, 4):
+        for attempt in range(1, MAX_RECLICKS + 2):
             if self.battle_auto_state() != "AUTOOFF":
                 return
             mode = state()
             if mode is None:
                 self.t.log_info(f"战斗 AUTO OFF，第 {attempt} 次尝试开启")
                 self.t.tap(250, 42)
-                mode = self.t.wait_for_screen(state, time_out=2, settle_time=0)
+                mode = self.t.wait_for_screen(state, time_out=RETRY_INTERVAL, settle_time=0)
             if mode == "FULL":
                 self.t.tap(494, 42)
                 if not self.t.wait_for_screen(lambda: self.battle_auto_state() == "AUTOON",
-                                              time_out=2, settle_time=0):
+                                              time_out=RETRY_INTERVAL, settle_time=0):
                     continue
             elif mode != "AUTOON":
                 continue
             self.t.log_info("已开启普通战斗 AUTO")
             return
-        raise BattleError("重试三次仍未确认战斗 AUTO 已开启")
+        raise BattleError(f"补点 {MAX_RECLICKS} 次后仍未确认战斗 AUTO 已开启")
 
     def choose_road(self, mode=ROAD_PRIORITY):
         for attempt in range(1, 4):
@@ -556,7 +625,13 @@ class CardScreen:
             name, box = next((road for road in roads if "光芒" in road[0]), roads[0])
         self.t.log_info(f"岔路：{name}")
         self.t.precise_click(box.x + box.width // 2, box.y + box.height // 2)
-        self.t.require(lambda: not self.fork(), "选择道路后仍停留在岔路界面")
+        def same_road():
+            if self.fork():
+                return next((b for b in self.t.read(450, 145, 1250, 600)
+                             if normalize(b.name) == name and abs(b.y - box.y) < box.height), None)
+
+        self.t.require(self.retry_while_waiting(lambda: not self.fork(), same_road, self.click_box),
+                       "选择道路后仍停留在岔路界面")
 
     def listing(self):
         return "卡牌列表" in self.text(500, 50, 780, 115)
@@ -613,7 +688,7 @@ class CardScreen:
     def read_row(self, name):
         reserve = name == "储备"
         start, end = (585, 178) if reserve else (178, 585)
-        for attempt in range(1, 7):
+        for attempt in range(1, MAX_RECLICKS + 2):
             result = self.row(name)
             if result:
                 return result
@@ -625,7 +700,7 @@ class CardScreen:
             self.t.log_info(f"{name}区未完整显示，第 {attempt} 次滚动")
             # 优先从列表空隙拖动；鼠标移动打断拖动时也要根据新画面重试。
             self.t.drag_vertical(864 if attempt % 2 else 415, start, end)
-            self.t.sleep(.9)
+            self.t.sleep(RETRY_INTERVAL)
             self.t.executor.next_frame(time_out=2)
         return self.t.require(lambda: self.row(name), "无法确认卡片列表中的" + name)
 
@@ -642,8 +717,7 @@ class CardScreen:
                 return self.choice() and "持有卡片" in self.text(30, 34, 216, 94)
             return self.exploring()
 
-        if not entry():
-            raise RuntimeError("未确认持有卡片入口")
+        self.t.require(entry, "未确认持有卡片入口")
         position = (116, 64) if picking else (139, 105)
         self.t.tap(*position)
         self.t.require(self.retry_while_waiting(self.listing, entry, lambda _: self.t.tap(*position)),
@@ -651,12 +725,8 @@ class CardScreen:
         self.t.sleep(.4)
 
     def close_list(self, picking):
-        if not self.listing():
-            raise RuntimeError("卡片列表已变化")
+        self.t.require(self.listing, "卡片列表已变化")
         self.t.tap(1150, 80)
-        self.t.sleep(.8)
-        if self.listing():
-            self.t.tap(1150, 80)
         self.t.require(self.retry_while_waiting(self.choice if picking else self.exploring,
                        self.listing, lambda _: self.t.tap(1150, 80)), "关闭卡片列表后画面异常")
 
@@ -666,16 +736,15 @@ class CardScreen:
             for i, x in enumerate(SLOTS):
                 if strategy.action(cards[i]) or not self.can_refresh(i):
                     continue
-                for attempt in (1, 2):
+                for attempt in range(1, MAX_RECLICKS + 2):
                     self.t.log_info(f"刷新第 {i+1} 张卡片 {cards[i]}，第 {attempt} 次尝试")
                     self.t.tap(x+126, 153)
-                    self.t.sleep(.8)
                     if self.t.wait_for_screen(lambda: self.choice() and not self.can_refresh(i),
-                                              time_out=3, settle_time=.3):
+                                              time_out=RETRY_INTERVAL, settle_time=.3):
                         break
                     self.t.require(lambda: self.choice() and self.choice_buttons_visible(),
                                    "刷新后未确认三选一页面")
-                    if not self.can_refresh(i):
+                    if not self.can_refresh(i) or self.card(x, 140) != cards[i]:
                         break
                 else:
                     self.t.log_info(f"第 {i+1} 张仍有刷新次数，按当前卡面继续")
@@ -716,26 +785,52 @@ class CardScreen:
         if not best:
             self.t.log_info(f"无可用卡片，弃置本轮 {cards}")
             self.t.require(lambda: self.choice() and self.choice_buttons_visible(), "未确认三选一页面的弃置按钮")
-            self.t.tap(1173, 65)
+            self.discard_choice()
         else:
             i, (action, old) = best
             card = cards[i]
             self.t.log_info(f"第 {i+1} 张 {card}，{action}")
-            self.t.tap(SLOTS[i], 344)
+            position = (SLOTS[i], 344)
+            self.t.tap(*position)
+
+            def same_offer():
+                return (self.choice() and self.choice_buttons_visible()
+                        and self.card(SLOTS[i], 140) == card)
+
+            self.wait_after_tap(lambda: not self.choice() or not self.choice_buttons_visible(),
+                                same_offer, position, f"选择 {card} 后未离开三选一页面")
             if card.kind == "回复":
                 self.t.sleep(.7)
             if action == "储备":
                 self.store_buff(card)
             elif card.kind != "回复" or (self.choice() and not self.choice_buttons_visible()):
                 self.activate(card, old)
-        self.t.sleep(.7)
-        if not best and "弃置" in self.text(300, 210, 980, 410) and self.button("OK", (650, 360, 1040, 630)):
-            self.click_button("OK", (650, 360, 1040, 630))
-        self.t.require(lambda: not self.choice(), "未退出选卡页面")
+            if action != "储备":
+                self.t.require(lambda: not self.choice(), "未退出选卡页面")
         if action == "储备":
             strategy.reserve.append(card)
         elif card:
             strategy.acquired(card, old)
+
+    def discard_choice(self):
+        region = (650, 360, 1040, 630)
+
+        def confirmation():
+            return "弃置" in self.text(300, 210, 980, 410) and self.button("OK", region)
+
+        def result():
+            if confirmation():
+                return "确认"
+            if not self.choice():
+                return "结束"
+
+        self.t.tap(1173, 65)
+        state = self.wait_after_tap(result, lambda: self.choice() and self.choice_buttons_visible(),
+                                    (1173, 65), "未确认弃置结果")
+        if state == "确认":
+            self.click_button("OK", region)
+            self.t.require(self.retry_while_waiting(lambda: not confirmation() and not self.choice(),
+                           confirmation, self.click_box), "未退出弃置确认")
 
     def store_buff(self, card):
         def detail():
@@ -748,6 +843,7 @@ class CardScreen:
 
         self.t.require(detail, f"未确认 {card} 的储备按钮")
         self.t.tap(370, 452)
+        self.wait_after_tap(lambda: not self.choice(), detail, (370, 452), "储备后未退出选卡页面")
 
     def activate_visible(self):
         # 宽框内的图标有时会被识别为“中发动”。
@@ -765,19 +861,13 @@ class CardScreen:
                     and self.card(640, 140) == card and self.activate_visible())
 
         self.t.require(detail, f"未确认选中的 {card} 或发动按钮")
-        for attempt in range(2):
-            self.t.tap(909, 452)
-            self.t.sleep(1)
-            if old is not None and self.replacing():
-                break
-            if not detail():
-                break
-            if attempt:
-                raise RuntimeError(f"两次点击发动后仍停留在 {card} 详情页")
-            self.t.log_info("仍在同一卡片详情页，重试发动")
+        self.t.tap(909, 452)
         if old is not None:
-            self.t.require(self.replacing, "满位发动后未确认替换页面")
+            self.wait_after_tap(self.replacing, detail, (909, 452), "满位发动后未确认替换页面")
             self.replace_card(old)
+        else:
+            self.wait_after_tap(lambda: not self.choice(), detail, (909, 452),
+                                f"发动 {card} 后未退出选卡页面")
 
     def replace_card(self, old):
         # 在替换页核实旧卡，不能假定持有列表的顺序与这里一致。
@@ -790,14 +880,16 @@ class CardScreen:
         x = self.t.require(locate, f"替换页未找到 {old}")
         self.t.log_info(f"满位替换 {old}")
         self.t.tap(x, 410)
-        self.t.sleep(.6)
         region = (x-100, 187, x+100, 292)
-        self.t.require(lambda: self.replacing() and any(
-            word in self.text(*region) for word in ("舍弃", "捨棄", "弃置", "丢弃")),
-            "未确认目标卡的弃置按钮")
+        def discard_visible():
+            return self.replacing() and any(
+                word in self.text(*region) for word in ("舍弃", "捨棄", "弃置", "丢弃"))
+
+        self.wait_after_tap(discard_visible, lambda: self.replacing() and locate() == x,
+                            (x, 410), "未确认目标卡的弃置按钮")
         self.t.tap(x, 240)
-        self.t.sleep(.8)
-        self.t.require(lambda: not self.replacing(), "未退出替换页面")
+        self.wait_after_tap(lambda: not self.replacing(), discard_visible,
+                            (x, 240), "未退出替换页面")
 
     def choice_buttons_visible(self):
         # 垃圾桶图标可能与文字一起被读作“血弃置”，优先只读文字。
@@ -821,10 +913,14 @@ class CardScreen:
                 if cards != strategy.reserve:
                     raise RuntimeError("储备列表已变化，停止补位")
             self.t.log_info(f"从储备发动 {card}")
-            self.t.tap(HELD_X[strategy.reserve.index(card)], y + 155)
-            self.t.require(lambda: self.reserve_detail(card), f"未确认储备卡 {card} 或发动按钮")
+            position = (HELD_X[strategy.reserve.index(card)], y + 155)
+            self.t.tap(*position)
+            self.wait_after_tap(lambda: self.reserve_detail(card),
+                                lambda: self.listing() and self.row("储备") == (strategy.reserve, y),
+                                position, f"未确认储备卡 {card} 或发动按钮")
             self.t.tap(912, 500)
-            self.t.require(self.listing, "储备发动后未返回列表")
+            self.wait_after_tap(self.listing, lambda: self.reserve_detail(card),
+                                (912, 500), "储备发动后未返回列表")
             self.t.sleep(.4)
             active, _ = self.read_row("发动中")
             if Counter(active) != Counter(strategy.active + [card]):
@@ -892,6 +988,8 @@ class CardScreen:
                 auto = self.battle_auto_state()
                 if auto:
                     self.count_energy_battle()
+                elif self.defeat_visible():
+                    return "战败"
                 elif self.energy_notice():
                     return "能量耗尽"
                 elif self.energy_battles is not None and (exploration := self.exploration_auto()):
@@ -913,6 +1011,10 @@ class CardScreen:
                     return "岔路"
                 if auto_pick and self.choice():
                     return "选卡"
+                if not auto and self.energy_battles is None and self.exploring():
+                    if re.search(r"(?<!\d)0/100(?!\d)", self.text(42, 13, 330, 75)):
+                        self.t.log_info("能量为零且未确认耗尽弹窗，停止探索并撤退")
+                        return "停止探索"
                 if manage and not auto and self.exploring():
                     return "管理"
                 if strategy.pending and (auto or self.battle_visible()):
@@ -934,11 +1036,15 @@ class CardScreen:
                 self.t.sleep(.6)
 
             state = self.t.wait_for_screen(event, time_out=180, settle_time=0)
+            if state not in ("战斗奖励", "点击画面继续"):
+                self.continue_guard.reset()
             if not state:
                 self.t.log_info("180 秒内未确认选卡或探索结束，停止刷取")
                 return False
             if state == "结束":
                 return True
+            if state == "战败":
+                return self.finish_defeat()
             if state == "停止探索":
                 return self.finish_exploration(strategy)
             if state == "恢复探索":
@@ -1006,14 +1112,25 @@ class CardScreen:
         return ("再次挑战吗" in self.text(450, 275, 830, 410)
                 and self.button("再次挑战", (640, 450, 1050, 660)))
 
-    def advance_result(self):
-        if not self.result_visible():
+    def advance_result(self, *, allow_retry=True):
+        region = (300, 445, 1250, 715)
+
+        def control():
+            if not self.result_visible():
+                return "已离开"
+            for label in ("下一步", "确定", "OK", "返回主页", "再次挑战"):
+                if self.button(label, region):
+                    return label
+            if "点击" in self.text(350, 420, 930, 715):
+                return "点击"
+
+        label = self.t.require(control, "未找到探索结算页的继续按钮")
+        if label == "已离开":
             return
-        for label in ("下一步", "确定", "OK", "返回主页", "再次挑战"):
-            if self.button(label, (300, 445, 1250, 715)):
-                self.click_button(label, (300, 445, 1250, 715))
-                return
-        if "点击" in self.text(350, 420, 930, 715):
+        if label == "再次挑战" and not allow_retry:
+            raise RuntimeError("已提交再次挑战，拒绝重复点击")
+        if label == "点击":
             self.t.tap(640, 600)
-            return
-        raise RuntimeError("未找到探索结算页的继续按钮")
+        else:
+            self.click_button(label, region)
+        return label

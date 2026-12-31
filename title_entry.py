@@ -55,7 +55,28 @@ class CloseGameTask(HomeTask):
         self.log_info("游戏已关闭")
 
 
-class LotteryMixin:
+class LoginLotterySkipMixin:
+    def lottery_labels(self, *region):
+        return ["".join(box.name.split()) for box in self.read(*region)]
+
+    def login_lottery_visible(self, title=None):
+        if title is None:
+            title = self.lottery_labels(50, 5, 250, 86)
+        return "扭蛋" in title and "SKIP" in self.lottery_labels(1110, 15, 1250, 80)
+
+    def skip_login_lottery(self, title=None):
+        if not self.login_lottery_visible(title):
+            return False
+        self.tap_login_skip()
+        return True
+
+    def tap_login_skip(self):
+        self.log_info("登录扭蛋：点击 SKIP")
+        self.tap(1184, 46)
+        self.sleep(2)
+
+
+class LotteryMixin(LoginLotterySkipMixin):
     def run(self):
         self.info.pop(LOTTERY_RESULT, None)
         result = super().run()
@@ -72,11 +93,79 @@ class LotteryMixin:
             return True
         return False
 
-    def lottery_labels(self, *region):
-        return ["".join(box.name.split()) for box in self.read(*region)]
+
+class LoginBonusMixin(LotteryMixin):
+    def login_lottery(self):
+        title = self.lottery_labels(50, 5, 250, 86)
+        if self.dismiss_lottery_result(title):
+            self.sleep(2)
+            return True
+        return self.skip_login_lottery(title)
+
+    def login_fortune(self):
+        button = [b.name for b in self.read(475, 551, 805, 655)]
+        if button == ["抽签"]:
+            region = (383, 67, 845, 223)
+        elif button == ["OK"] and any(b.name == "今日运势" for b in self.read(647, 274, 1115, 337)):
+            region = (135, 65, 345, 137)
+        else:
+            return False
+        title = "".join("".join(b.name for b in self.read(*region)).split())
+        if "新年抽签" not in title or "LOGINBONUS" not in title.upper():
+            return False
+        self.log_info(f"新年抽签登录奖励：点击{button[0]}")
+        self.tap(640, 602)
+        self.sleep(2)
+        return True
+
+    def mark_login_notices(self):
+        def visible():
+            return any("".join(b.name.split()) == "全部设为已读" for b in self.read(93, 621, 325, 704))
+
+        def checked():
+            x, y = self.viewport.point(132, 654)
+            right, bottom = self.viewport.point(150, 668)
+            # 空圆心为深灰，勾选后中心出现白色对勾。
+            center = self.frame[y:bottom, x:right, :3]
+            return (center.min(axis=2) > 170).mean() > 0.12
+
+        if not visible():
+            return False
+        if not checked():
+            self.tap(141, 661)
+            self.sleep(0.6)
+            if self.executor.next_frame(time_out=2) is None or not visible() or not checked():
+                raise RuntimeError("未确认勾选「全部设为已读」，停止关闭通知")
+        self.log_info("已勾选全部设为已读，关闭登录通知")
+        self.tap(1184, 78)
+        self.sleep(1)
+        return True
+
+    def handle_login_bonus(self):
+        return self.mark_login_notices() or self.login_fortune() or self.login_lottery()
+
+    def reward_state(self):
+        # “点击画面继续”会闪烁。只在奖励获取文字出现后点击。
+        boxes = self.ui_ocr(x=0.12, y=0.55, to_x=0.88, to_y=0.655,
+                         target_height=1080, threshold=0.75)
+        text = "".join("".join(box.name for box in boxes).split())
+        if ("登录" in text or "版本更新赠礼" in text) and "奖励获取" in text:
+            return "ready"
+        if self.ui_ocr(x=0.28, y=0.895, to_x=0.72, to_y=0.98,
+                    match=REWARD_RESET, target_height=1080):
+            return "ready" if "奖励获取" in text else "animation"
+        # 剧情也有 SKIP，只有同时识别到奖励标题才作为备用依据。
+        if self.ui_ocr(x=0.86, y=0.022, to_x=0.99, to_y=0.11, match=SKIP, target_height=1080):
+            if self.ui_ocr(x=0.3, y=0.04, to_x=0.7, to_y=0.4, match=REWARD_TITLE, target_height=1080):
+                return "ready" if "奖励获取" in text else "animation"
+        return None
+
+    def claim_login_reward(self):
+        self.click(0.5, 0.5, name="登录奖励", down_time=0.1)
+        self.sleep(2)
 
 
-class TitleEntryTask(LotteryMixin, HomeTask):
+class TitleEntryTask(LoginBonusMixin, HomeTask):
     TITLE_RETRY_INTERVAL = 3
     TITLE_TIMEOUT = 120
     APPEAR_TIMEOUT = 300
@@ -154,76 +243,6 @@ class TitleEntryTask(LotteryMixin, HomeTask):
             raise RuntimeError("请求 ID 异常弹窗缺少确认按钮，停止操作")
         self.click_box(buttons[0], down_time=0.1, after_sleep=1)
 
-    def login_lottery(self):
-        title = self.lottery_labels(50, 5, 250, 86)
-        if self.dismiss_lottery_result(title):
-            self.sleep(2)
-            return True
-        if "扭蛋" not in title or "SKIP" not in self.lottery_labels(1110, 15, 1250, 80):
-            return False
-        self.log_info("登录扭蛋：点击 SKIP")
-        self.tap(1184, 46)
-        self.sleep(2)
-        return True
-
-    def login_fortune(self):
-        button = [b.name for b in self.read(475, 551, 805, 655)]
-        if button == ["抽签"]:
-            region = (383, 67, 845, 223)
-        elif button == ["OK"] and any(b.name == "今日运势" for b in self.read(647, 274, 1115, 337)):
-            region = (135, 65, 345, 137)
-        else:
-            return False
-        title = "".join("".join(b.name for b in self.read(*region)).split())
-        if "新年抽签" not in title or "LOGINBONUS" not in title.upper():
-            return False
-        self.log_info(f"新年抽签登录奖励：点击{button[0]}")
-        self.tap(640, 602)
-        self.sleep(2)
-        return True
-
-    def mark_login_notices(self):
-        def visible():
-            return any("".join(b.name.split()) == "全部设为已读" for b in self.read(93, 621, 325, 704))
-
-        def checked():
-            x, y = self.viewport.point(132, 654)
-            right, bottom = self.viewport.point(150, 668)
-            # 空圆心为深灰，勾选后中心出现白色对勾。
-            center = self.frame[y:bottom, x:right, :3]
-            return (center.min(axis=2) > 170).mean() > 0.12
-
-        if not visible():
-            return False
-        if not checked():
-            self.tap(141, 661)
-            self.sleep(0.6)
-            if self.executor.next_frame(time_out=2) is None or not visible() or not checked():
-                raise RuntimeError("未确认勾选「全部设为已读」，停止关闭通知")
-        self.log_info("已勾选全部设为已读，关闭登录通知")
-        self.tap(1184, 78)
-        self.sleep(1)
-        return True
-
-    def handle_login_bonus(self):
-        return self.mark_login_notices() or self.login_fortune() or self.login_lottery()
-
-    def reward_state(self):
-        # “点击画面继续”会闪烁。只在奖励获取文字出现后点击。
-        boxes = self.ui_ocr(x=0.12, y=0.55, to_x=0.88, to_y=0.655,
-                         target_height=1080, threshold=0.75)
-        text = "".join("".join(box.name for box in boxes).split())
-        if ("登录" in text or "版本更新赠礼" in text) and "奖励获取" in text:
-            return "ready"
-        if self.ui_ocr(x=0.28, y=0.895, to_x=0.72, to_y=0.98,
-                    match=REWARD_RESET, target_height=1080):
-            return "ready" if "奖励获取" in text else "animation"
-        # 剧情也有 SKIP，只有同时识别到奖励标题才作为备用依据。
-        if self.ui_ocr(x=0.86, y=0.022, to_x=0.99, to_y=0.11, match=SKIP, target_height=1080):
-            if self.ui_ocr(x=0.3, y=0.04, to_x=0.7, to_y=0.4, match=REWARD_TITLE, target_height=1080):
-                return "ready" if "奖励获取" in text else "animation"
-        return None
-
     def collect_login_rewards(self):
         deadline = monotonic() + self.REWARD_TIMEOUT
         last_seen = monotonic()
@@ -239,8 +258,7 @@ class TitleEntryTask(LotteryMixin, HomeTask):
                 continue
             state = self.reward_state()
             if state == "ready":
-                self.click(0.5, 0.5, name="登录奖励", down_time=0.1)
-                self.sleep(2)
+                self.claim_login_reward()
                 last_seen = monotonic()
                 continue
             if state == "animation":

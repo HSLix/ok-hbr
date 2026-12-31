@@ -76,6 +76,36 @@ class PlayerTests(unittest.TestCase):
         self.p.select(5)
         self.p.key.assert_called_once_with(5)
 
+    @patch("dream_spiral_cards.monotonic")
+    def test_spiral_retries_only_same_skill_at_verified_position(self, clock):
+        class Task:
+            retry_transition = staticmethod(CardScreen.retry_while_waiting)
+
+        task = Task()
+        task.sleep = task.log_info = Mock()
+        task.precise_click = Mock()
+        player = BattlePlayer(task)
+        player.select = player.check_focus = Mock()
+        player.menu = Mock(return_value=True)
+        player.ready = lambda: task.precise_click.call_count == 2
+
+        def box(name, y):
+            return SimpleNamespace(name=name, x=400, y=y, width=80, height=30)
+
+        player.find_skill = Mock(return_value=box("技能甲", 150))
+        task.read = Mock(side_effect=[[box("技能乙", 150)], [box("技能甲", 280)], [box("技能甲", 152)]])
+        clock.return_value = 0
+
+        def poll(check, **kwargs):
+            for _ in range(5):
+                clock.return_value += 6
+                if check():
+                    return True
+
+        task.wait_until = poll
+        player.choose(1, "角色", "技能甲")
+        self.assertEqual(task.precise_click.call_args_list, [call(440, 165), call(440, 167)])
+
     def test_od_timing_and_bonus(self):
         for after in (True, False):
             axis = axis_with_od(after)

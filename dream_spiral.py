@@ -5,10 +5,12 @@ from time import monotonic
 from ok.util.config import Config
 from ok.util.file import get_relative_path, read_json_file
 
-from daily_stamina import TeamBattleTask, RETRY_SOURCES, TEAM_OPTIONS, normalize, selected_team
-from dream_spiral_cards import CardScreen, OPTIONS, PRIORITIES, ROAD_PRIORITY, Strategy
+from daily_stamina import (MAX_RECLICKS, RETRY_INTERVAL, TeamBattleTask, RETRY_SOURCES,
+                           TEAM_OPTIONS, normalize, selected_team)
+from dream_spiral_cards import CardScreen, OPTIONS, PRIORITIES, ROAD_PRIORITY, RepeatGuard, Strategy
 from battle_plan import Library, NO_PLAN, read_jpg, display_name
 from battle_player import BattlePlayer, compile_axis
+from title_entry import LoginBonusMixin
 
 
 def resolve_plans(config, library):
@@ -61,18 +63,50 @@ def floor_label(text):
     return "51F~" if label == "51F" else label
 
 
-class DreamSpiralTask(TeamBattleTask):
+class DreamSpiralTask(LoginBonusMixin, TeamBattleTask):
     SETTING_CONFIRMED = "_已确认废域队伍排列关闭"
     AUTO_REWARD_LIMIT = 50
+    DIALOG_GUARD = RepeatGuard
     TICKET_LABEL = "废域入场券"
     REQUIRE_MAXIMUM = True
     UI_TIMEOUT = 60
+    retry_transition = staticmethod(CardScreen.retry_while_waiting)
+
+    def skip_login_lottery(self, title=None):
+        if not self.login_lottery_visible(title):
+            self.skip_guard.reset()
+            return False
+        if self.skip_guard.allow(self, "登录扭蛋"):
+            self.tap_login_skip()
+        return True
+
+    def handle_rollover_dialog(self):
+        # 跨天奖励可连续出现，每次只处理当前帧，保留探索和战斗进度。
+        if self.handle_login_bonus():
+            return True
+        state = self.reward_state()
+        if state == "ready":
+            self.claim_login_reward()
+        elif state == "animation":
+            self.sleep(.5)
+        return bool(state)
+
+    def wait_for_screen(self, condition, **kwargs):
+        def checked():
+            result = condition()
+            if not result:
+                self.handle_rollover_dialog()
+            return result
+
+        return super().wait_for_screen(checked, **kwargs)
 
     def require(self, condition, message, timeout=UI_TIMEOUT):
         return super().require(condition, message, timeout)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.skip_guard = RepeatGuard()
+        self.dialog_guard = RepeatGuard()
         self.name = "梦幻螺旋"
         self.description = "出击后开启 NORMAL 并按策略选卡。也可从探索或获取卡片界面接管。"
         self.default_config = {"接管时已生效增益": "无", **self.default_config}
@@ -151,7 +185,9 @@ class DreamSpiralTask(TeamBattleTask):
         self.log_info("关闭有色结晶持有情况")
         self.tap(1078, 90)
         self.sleep(.5)
-        if not self.wait_until(lambda: not self.crystal_dialog_visible(), time_out=self.UI_TIMEOUT, settle_time=0):
+        closed = self.retry_transition(lambda: not self.crystal_dialog_visible(),
+                                       self.crystal_dialog_visible, lambda _: self.tap(1078, 90))
+        if not self.wait_until(closed, time_out=self.UI_TIMEOUT, settle_time=0):
             raise RuntimeError("有色结晶持有情况弹窗未关闭")
         return True
 
@@ -168,12 +204,17 @@ class DreamSpiralTask(TeamBattleTask):
         if self.close_crystal_dialog():
             return True
         if reward := self.spiral_reward_banner():
+            if not self.dialog_guard.allow(self, reward):
+                return True
             self.log_info(f"梦幻螺旋战后奖励：{reward}")
             self.tap(640, 452)
             self.sleep(.8)
             return True
         if not self.talent_dialog_visible():
+            self.dialog_guard.reset()
             return False
+        if not self.dialog_guard.allow(self, "获取潜在天赋"):
+            return True
         self.log_info("获取潜在天赋，点击继续")
         self.tap(1065, 663)
         self.sleep(.8)
@@ -181,7 +222,7 @@ class DreamSpiralTask(TeamBattleTask):
 
     def check_dialogs(self, frame=None):
         frame = super().check_dialogs(frame)
-        for _ in range(10):
+        for _ in range(2 * (MAX_RECLICKS + 1)):
             if not self.close_spiral_dialog():
                 return frame
             frame = self.executor.next_frame(time_out=2)
@@ -196,7 +237,8 @@ class DreamSpiralTask(TeamBattleTask):
 
     def select_floor(self, target):
         self.require(lambda: self.text_at(95, 10, 250, 55) == "梦幻螺旋", "未进入梦幻螺旋")
-        for _ in FLOORS:
+        scroll = RepeatGuard()
+        for _ in range(len(FLOORS) * 2):
             cards = self.require(self.visible_floors, "未识别到梦幻螺旋楼层")
             if target in cards:
                 box = cards[target]
@@ -206,26 +248,44 @@ class DreamSpiralTask(TeamBattleTask):
             if min(indices) < FLOORS.index(target) < max(indices):
                 break
             lower = FLOORS.index(target) > max(indices)
+            if not scroll.allow(self, tuple(sorted(cards))):
+                continue
             self.drag_line(300 if lower else 930, 520, 930 if lower else 300, 520)
             # 鼠标移动可能提前结束拖动，待地图稳定后重新定位。
             self.sleep(0.5)
         raise RuntimeError(f"未找到梦幻螺旋 {target}")
 
     def prepare_team(self, target, source):
-        self.select_floor(target)
-        self.require(lambda: floor_label(self.text_at(720, 96, 950, 150)) == target
-                     and self.text_at(740, 545, 925, 615) == "挑战", f"未确认 {target} 挑战详情")
-        self.tap(834, 580)
-        return self.deploy_spiral(source)
+        def detail():
+            return (floor_label(self.text_at(720, 96, 950, 150)) == target
+                    and self.text_at(740, 545, 925, 615) == "挑战")
 
-    def deploy_spiral(self, source):
-        self.require(lambda: "选择要使用的道具" in self.text_at(470, 189, 805, 243), "未进入道具选择窗口")
+        def floor_button():
+            if (self.text_at(95, 10, 250, 55) == "梦幻螺旋"
+                    and self.text_at(740, 545, 925, 615) != "挑战"):
+                return self.visible_floors().get(target)
+
+        self.select_floor(target)
+        self.require(self.retry_transition(detail, floor_button, CardScreen(self).click_box),
+                     f"未确认 {target} 挑战详情")
+        self.tap(834, 580)
+        return self.deploy_spiral(source, detail)
+
+    def deploy_spiral(self, source, detail=None):
+        def items():
+            return "选择要使用的道具" in self.text_at(470, 189, 805, 243)
+
+        self.require(self.retry_transition(items, detail, lambda _: self.tap(834, 580))
+                     if detail else items, "未进入道具选择窗口")
         if not self.confirm_stamina(source):
             return
         self.require(lambda: self.multiplier_dialog(source), "未确认所选资源和奖励倍率窗口")
         self.tap(977, 512)
-        cost = self.require(lambda: self.matched_cost(source), "未确认最高倍率或消耗数与倍率不一致")
+        cost = self.require(self.retry_transition(lambda: self.matched_cost(source),
+                            lambda: self.multiplier_dialog(source) and not self.at_maximum(),
+                            lambda _: self.tap(977, 512)), "未确认最高倍率或消耗数与倍率不一致")
         self.log_info(f"梦幻螺旋最高倍率 ×{cost}，消耗{source} ×{cost}")
+        # 倍率确认和出击可能扣除资源。提交后只轮询结果，超时不重发。
         self.tap(802, 618)
         page = self.require(lambda: "队伍" if self.team_visible() else
                             self.text_at(400, 34, 525, 80).replace("0", "O") == "AUTOOFF",
@@ -255,7 +315,8 @@ class DreamSpiralTask(TeamBattleTask):
             if screen.result_visible():
                 return "结算"
 
-        for _ in range(6):
+        submitted = False
+        for step in range(MAX_RECLICKS + 2):
             page = self.require(location, "未确认梦幻螺旋结算后的界面，停止刷取")
             if page == "道具":
                 return self.deploy_spiral(source)
@@ -265,13 +326,26 @@ class DreamSpiralTask(TeamBattleTask):
                 elif page == "战斗菜单":
                     self.open_dungeon_from_battle_menu("梦幻螺旋")
                 elif page == "废域":
-                    screen.click_button("梦幻螺旋", (0, 180, 1280, 290))
+                    region = (0, 180, 1280, 290)
+                    screen.click_button("梦幻螺旋", region)
+                    self.require(self.retry_transition(lambda: self.text_at(95, 10, 250, 55) == "梦幻螺旋",
+                                 lambda: location() == "废域" and screen.button("梦幻螺旋", region),
+                                 screen.click_box), "未进入梦幻螺旋")
                 return self.prepare_team(target, source)
+            # 最后一次补点后仍要检查落点，不能再提交一次。
+            if step == MAX_RECLICKS + 1:
+                break
             if page == "再次挑战":
+                if submitted:
+                    raise RuntimeError("已提交再次挑战，拒绝重复点击")
                 screen.click_button("再次挑战", (640, 450, 1050, 660))
+                submitted = True
+                self.require(lambda: (current := location()) and current != "再次挑战",
+                             "再次挑战后未确认页面变化，停止重复提交")
             else:
-                screen.advance_result()
-            self.sleep(1)
+                if screen.advance_result(allow_retry=not submitted) == "再次挑战":
+                    submitted = True
+            self.sleep(RETRY_INTERVAL)
         raise RuntimeError("未能离开梦幻螺旋结算页")
 
     def start_normal(self):
@@ -281,7 +355,7 @@ class DreamSpiralTask(TeamBattleTask):
         self.require(lambda: auto_state() == "AUTOOFF", "出击后 60 秒内未识别到 AUTO OFF", 60)
         self.tap(462, 57)
         attempts = 1
-        retry_at = monotonic() + 2
+        retry_at = monotonic() + RETRY_INTERVAL
 
         def normal_visible():
             nonlocal attempts, retry_at
@@ -289,15 +363,22 @@ class DreamSpiralTask(TeamBattleTask):
             if option == "NORMAL":
                 return True
             # 入场动画可能吞掉首次点击，菜单已有文字时避免再次点击将其收起。
-            if not option and attempts < 3 and monotonic() >= retry_at and auto_state() == "AUTOOFF":
+            if not option and attempts <= MAX_RECLICKS and monotonic() >= retry_at and auto_state() == "AUTOOFF":
                 attempts += 1
                 self.log_info(f"未出现 NORMAL，第 {attempts} 次点击 AUTO OFF")
                 self.tap(462, 57)
-                retry_at = monotonic() + 2
+                retry_at = monotonic() + RETRY_INTERVAL
             return False
 
         self.require(normal_visible, "未找到 NORMAL 选项")
         self.tap(595, 57)
+
+        def normal_option():
+            return self.text_at(544, 34, 642, 80) == "NORMAL"
+
+        self.require(self.retry_transition(lambda: auto_state() == "AUTOON" or not normal_option(),
+                     lambda: normal_option() and auto_state() == "AUTOOFF",
+                     lambda _: self.tap(595, 57)), "选择 NORMAL 后菜单未关闭")
 
     def verify_plan_team(self):
         mismatches = []
@@ -323,6 +404,8 @@ class DreamSpiralTask(TeamBattleTask):
             raise RuntimeError("出击前队伍核对失败：" + "；".join(mismatches))
 
     def run_task(self):
+        self.skip_guard.reset()
+        self.dialog_guard.reset()
         screen = CardScreen(self)
         boss = self.config.get("Boss 战斗") == "战斗方案"
         road = self.config.get("道中战斗") == "战斗方案"
@@ -355,6 +438,8 @@ class DreamSpiralTask(TeamBattleTask):
                 return "楼层"
             if screen.battle_menu_visible() is True:
                 return "战斗菜单"
+            if screen.defeat_visible() is True:
+                return "战败"
             if screen.energy_notice():
                 return "接管"
             if screen.continue_prompt():
@@ -362,7 +447,10 @@ class DreamSpiralTask(TeamBattleTask):
             if screen.choice() or screen.exploring() or screen.fork() or screen.rest_stop():
                 return "接管"
 
-        mode = self.require(entry, "请从主页、战斗菜单、梦幻螺旋关卡选择、探索、岔路、休息目标地点、获取卡片、能量耗尽或战后提示界面启动")
+        mode = self.require(entry, "请从主页、战斗菜单、梦幻螺旋关卡选择、探索、岔路、休息目标地点、获取卡片、能量耗尽、战败奖励或战后提示界面启动")
+        if mode == "战败":
+            screen.finish_defeat()
+            return
         if mode == "战后继续":
             if not screen.finish_manual_battle():
                 return

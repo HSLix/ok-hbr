@@ -77,7 +77,13 @@ def visible_cards(boxes):
     return cards
 
 
+RETRY_INTERVAL = 3
+MAX_RECLICKS = 5
+
+
 class BattleTask(HomeTask):
+    # 只有启用界面重试的任务才会补点。
+    retry_transition = None
     REQUIRE_MAXIMUM = False
     TICKET_LABEL = "光球BOSS入场券"
 
@@ -93,27 +99,50 @@ class BattleTask(HomeTask):
 
     def open_dungeon(self, kind):
         self.tap(911, 640)
+        if self.retry_transition:
+            self.require(self.retry_transition(lambda: self.text_at(867, 303, 985, 348) == "废域",
+                         self.on_home, lambda _: self.tap(911, 640)), "未找到废域入口")
         self.open_dungeon_from_battle_menu(kind)
 
     def open_dungeon_from_battle_menu(self, kind):
         self.require(lambda: self.text_at(867, 303, 985, 348) == "废域", "未找到废域入口")
+        def entered():
+            return self.text_at(90, 12, 188, 54) == "废域"
+
         self.tap(915, 327)
-        self.require(lambda: self.text_at(90, 12, 188, 54) == "废域", "未进入废域")
+        check = entered
+        if self.retry_transition:
+            check = self.retry_transition(entered, lambda: self.text_at(867, 303, 985, 348) == "废域",
+                                          lambda _: self.tap(915, 327))
+        self.require(check, "未进入废域")
 
         def categories():
             return {normalize(b.name).replace("強", "强"): b for b in self.read(0, 180, 1280, 290)}
+
+        def choose(item):
+            self.precise_click(item.x + item.width // 2, self.viewport.point(0, 330)[1])
 
         # 上次停留在更右侧的废域时，先向左翻回目标分类。
         for _ in range(5):
             cards = self.require(categories, "未识别到废域分类")
             if kind in cards:
-                box = cards[kind]
-                self.precise_click(box.x + box.width // 2, self.viewport.point(0, 330)[1])
+                choose(cards[kind])
+                if self.retry_transition:
+                    self.require(self.retry_transition(lambda: self.text_at(95, 10, 250, 55) == kind,
+                                 lambda: entered() and categories().get(kind), choose), f"未进入{kind}")
                 return
             if "强化回廊" in cards:
                 break
+            def changed():
+                current = categories()
+                return current and current.keys() != cards.keys()
+
             self.tap(395, 325)
-            self.require(lambda: categories().keys() != cards.keys(), "废域分类未切换", 5)
+            if self.retry_transition:
+                self.require(self.retry_transition(changed, lambda: entered() and categories().keys() == cards.keys(),
+                             lambda _: self.tap(395, 325)), "废域分类未切换")
+            else:
+                self.require(changed, "废域分类未切换", 5)
         raise RuntimeError(f"未找到{kind}")
 
     def confirm_stamina(self, source="体力"):
@@ -139,10 +168,16 @@ class BattleTask(HomeTask):
             self.require(lambda: self.text_at(349, 548, 554, 618) == "取消", "未找到道具窗口取消按钮")
             self.tap(452, 582)
             return False
+        def ready():
+            return selected() and item_visible() and self.text_at(720, 548, 921, 618) == "OK"
+
+        check = ready
         if not selected():
             self.tap(x, 350)
-        self.require(lambda: selected() and item_visible()
-                     and self.text_at(720, 548, 921, 618) == "OK", f"未确认已选择{source}")
+            if self.retry_transition:
+                check = self.retry_transition(ready, lambda: item_visible() and not selected(),
+                                              lambda _: self.tap(x, 350))
+        self.require(check, f"未确认已选择{source}")
         self.tap(824, 584)
         return True
 
@@ -227,12 +262,14 @@ class TeamBattleTask(BattleTask):
             return team and team[0] == number
 
         # 点击偶尔未生效，仅在仍处于原队伍页时重试同一圆点。
-        for attempt in range(3):
+        attempts = 1 + MAX_RECLICKS if self.retry_transition else 3
+        for attempt in range(attempts):
             self.tap(*dots[number - 1])
-            if self.wait_for_screen(target_selected, time_out=2, settle_time=0.3):
+            if self.wait_for_screen(target_selected, time_out=RETRY_INTERVAL if self.retry_transition else 2,
+                                    settle_time=0.3):
                 break
             team = selected_team(self.frame)
-            if attempt == 2 or not page_visible() or not team or team[0] != current:
+            if attempt == attempts - 1 or not page_visible() or not team or team[0] != current:
                 raise RuntimeError(f"未确认切换到第 {number} 队，停止操作")
             dots = team[1]
         self.require(lambda: page_visible() and target_selected(),
