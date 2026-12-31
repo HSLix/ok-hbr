@@ -58,7 +58,14 @@ class DailyDrawTask(LotteryMixin, BattleTask):
             self.tap(1166, 65)
             self.sleep(1)
             return False
-        return self.dismiss_lottery_result(self.lottery_labels(50, 5, 250, 86))
+        title = self.lottery_labels(50, 5, 250, 86)
+        if "扭蛋结果" in title:
+            return self.dismiss_lottery_result(title)
+        # 部分角色演出没有 SKIP，确认免费抽取后才会进入这里。
+        if not self.in_lottery():
+            self.tap(640, 360)
+            self.sleep(1)
+        return False
 
     def run_task(self):
         self.require(self.on_home, "未识别到主页")

@@ -8,8 +8,8 @@ from ok.util.file import get_relative_path, read_json_file
 from daily_stamina import (MAX_RECLICKS, RETRY_INTERVAL, TeamBattleTask, RETRY_SOURCES,
                            TEAM_OPTIONS, normalize, selected_team)
 from dream_spiral_cards import CardScreen, OPTIONS, PRIORITIES, ROAD_PRIORITY, RepeatGuard, Strategy
-from battle_plan import Library, NO_PLAN, read_jpg, display_name
-from battle_player import BattlePlayer, compile_axis
+from battle_plan import Library, NO_PLAN, read_jpg, display_name, names
+from battle_player import BattlePlayer, compile_axis, edit_distance
 from title_entry import LoginBonusMixin
 
 
@@ -43,15 +43,37 @@ def resolve_plans(config, library):
     return team or TEAM_OPTIONS[0], members, axes
 
 
-def member_matches(expected, actual):
-    def clean(name):
-        return re.sub(r"[^A-Z0-9\u3400-\u9fff]", "", name.upper())
+def clean_member(name):
+    return re.sub(r"[^A-Z0-9\u3400-\u9fff]", "", name.upper())
 
-    name, seen = clean(expected), clean(actual)
+
+def member_forms(name):
+    yield name
     if name == "手冢":
-        return seen in ("手冢", "手冢咲")
+        yield "手冢咲"
     # 编队卡片的长姓名会省略尾部，OCR 有时也会漏掉省略号。
-    return bool(seen) and (name == seen or (len(seen) >= 5 and name.startswith(seen)))
+    for length in range(5, len(name)):
+        yield name[:length]
+
+
+def member_matches(expected, actual):
+    name, seen = clean_member(expected), clean_member(actual)
+    if not name or not seen:
+        return False
+    if name == seen:
+        return True
+    # 至少保留两个匹配字符，长名字允许更多 OCR 错误。
+    distance = min(edit_distance(form, seen) for form in member_forms(name))
+    if distance > max(1, len(seen) // 3) or distance > max(len(name), len(seen)) - 2:
+        return False
+    # 同样近或更近的角色即使不在方案队伍里，也不能放行。
+    for info in names()["characters"].values():
+        other = clean_member(info["name"])
+        if other != name:
+            for form in member_forms(other):
+                if abs(len(form) - len(seen)) <= distance and edit_distance(form, seen) <= distance:
+                    return False
+    return True
 
 
 FLOORS = ("51F~", *(f"{n-4}F-{n}F" for n in range(50, 0, -5)))

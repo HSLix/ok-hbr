@@ -6,7 +6,7 @@ from PySide6.QtGui import QDesktopServices, QImage, QPainter, QPainterPath, QPix
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem,
-    QTabWidget, QVBoxLayout, QWidget,
+    QListWidget, QListWidgetItem, QMenu, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from battle_plan import (DEFAULT_PAIRS, Library, NO_PLAN, PLAN_DIR, default_skill, display_name,
@@ -14,6 +14,23 @@ from battle_plan import (DEFAULT_PAIRS, Library, NO_PLAN, PLAN_DIR, default_skil
 
 
 AXLE_URL = "https://hbr-axletool.pages.dev/"
+
+
+TEAM_ORDER = "按游戏队伍圆点从左往右数，最左边是第 1 队。"
+BOSS_HINT = "强烈建议配置一套既能应对单体 BOSS，也能应对群体 BOSS 的战斗方案。"
+TEAM_NAMES = ["当前队伍（不切换）", *(f"第 {i} 队" for i in range(1, 21))]
+TARGET_HINT = "暂不支持指定目标，执行时忽略目标设置，仍尝试释放技能。"
+
+
+def compatibility(axis):
+    targets = sum(bool(m.target) for s in axis.steps for m in s.moves)
+    forms = [str(i) for i, s in enumerate(axis.steps, 1) if any(m.form for m in s.moves)]
+    lines = []
+    if forms:
+        lines.append(f"第 {'、'.join(forms)} 行包含切换形态，方案无法执行。")
+    if targets:
+        lines.append(f"暂不支持指定目标。将忽略 {targets} 处目标设置，仍尝试释放技能。")
+    return "\n".join(lines)
 
 
 def label(text=""):
@@ -320,6 +337,7 @@ class SpiralTeamSummary(QWidget):
         header.addWidget(self.team)
         layout.addLayout(header)
         from spiral_reminder import SETTING_HINT
+        layout.addWidget(label(TEAM_ORDER))
         hint = QLabel(SETTING_HINT)
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -405,7 +423,13 @@ class BattlePlanTab(QWidget):
         title.setStyleSheet("font-size: 20px; font-weight: 600")
         header = QHBoxLayout()
         header.addWidget(title, 1)
-        header.addWidget(button("技能映射管理", self.manage_skills))
+        header.addWidget(button("使用教程", self.guide))
+        advanced = QPushButton("高级设置")
+        menu = QMenu(advanced)
+        menu.addAction("技能映射管理", self.manage_skills)
+        menu.addAction("共槽技能管理", self.manage_pairs)
+        advanced.setMenu(menu)
+        header.addWidget(advanced)
         self.website = button("打开排轴网站", self.open_website)
         self.website.setToolTip(f"使用默认浏览器打开 {AXLE_URL}")
         header.addWidget(self.website)
@@ -419,36 +443,88 @@ class BattlePlanTab(QWidget):
             root.addStretch()
             return
 
-        top = QHBoxLayout()
-        self.picker = QComboBox()
-        self.picker.activated.connect(lambda i: self.open_plan(self.picker.itemText(i)))
-        top.addWidget(self.picker, 1)
-        add = button("导入 JPG", lambda: self.browse(False))
-        add.setObjectName("importAxis")
-        top.addWidget(add)
-        self.replace = button("替换 JPG", lambda: self.browse(True))
-        top.addWidget(self.replace)
-        self.copy = button("复制", self.duplicate)
-        self.remove = button("删除", self.delete)
-        top.addWidget(self.copy)
-        top.addWidget(self.remove)
-        root.addLayout(top)
+        self.setAcceptDrops(True)
+        self.welcome = QWidget()
+        intro = QVBoxLayout(self.welcome)
+        intro.setSpacing(16)
+        intro.addStretch()
+        heading = label("创建你的第一个战斗方案")
+        heading.setStyleSheet("font-size: 19px; font-weight: 600")
+        intro.addWidget(heading)
+        advice = label(BOSS_HINT)
+        advice.setWordWrap(True)
+        advice.setStyleSheet("font-weight: 600; background: rgba(224,157,39,32); border-left: 3px solid #d69227; padding: 8px")
+        intro.addWidget(advice)
+        intro.addWidget(label("①  打开排轴网站，选择角色和战斗服，安排每回合的行动。"))
+        intro.addWidget(label("②  导出单队 JPG 原图。截图或压缩图片可能丢失排轴数据。"))
+        intro.addWidget(label("③  把原图拖到这里，核对阵容并绑定游戏队伍。"))
+        first = button("已有 JPG 原图？点击导入新方案", lambda: self.browse(False))
+        first.setObjectName("importAxis")
+        first.setMinimumHeight(56)
+        intro.addWidget(first)
+        intro.addWidget(label(TARGET_HINT))
+        intro.addStretch()
+        root.addWidget(self.welcome, 1)
 
+        self.editor = QWidget()
+        root.addWidget(self.editor, 1)
+        columns = QHBoxLayout(self.editor)
+        columns.setContentsMargins(0, 0, 0, 0)
+        sidebar = QVBoxLayout()
+        columns.addLayout(sidebar)
+        add = button("＋ 导入新方案", lambda: self.browse(False))
+        add.setObjectName("importAxis")
+        add.setToolTip("选择或拖入排轴 JPG 原图，新建独立方案")
+        sidebar.addWidget(add)
+        self.picker = QListWidget()
+        self.plan_items = {}
+        self.picker.setAccessibleName("我的方案")
+        self.picker.setFixedWidth(152)
+        self.picker.setStyleSheet("QListWidget::item {padding: 8px 4px}")
+        self.picker.currentItemChanged.connect(self.select_plan)
+        sidebar.addWidget(self.picker)
+        root = QVBoxLayout()
+        columns.addLayout(root, 1)
         fields = QHBoxLayout()
         self.title = QLineEdit()
         self.title.setMaxLength(60)
-        self.title.setPlaceholderText("输入方案名称，或导入 JPG 自动填写")
         self.title.editingFinished.connect(self.rename)
-        self.team = QComboBox()
-        self.team.addItems(["当前队伍", *(f"第 {i} 队" for i in range(1, 21))])
-        self.team.activated.connect(lambda: self.persist(self.current))
         fields.addWidget(label("方案名称"))
         fields.addWidget(self.title, 1)
-        fields.addWidget(label("游戏队伍"))
-        fields.addWidget(self.team)
+        self.replace = button("更新方案", lambda: self.browse(True))
+        self.replace.setToolTip("用新 JPG 更新当前排轴，保留名称、队伍和任务选择")
+        fields.addWidget(self.replace)
+        more = QPushButton("更多")
+        actions = QMenu(more)
+        self.copy = actions.addAction("创建副本", self.duplicate)
+        self.remove = actions.addAction("删除方案", self.delete)
+        more.setMenu(actions)
+        fields.addWidget(more)
         root.addLayout(fields)
 
-        self.help_text = label("请导入 HBR Axle Tool 导出的 JPG 原图，截图和压缩图可能丢失排轴数据。")
+        card = QWidget()
+        card.setObjectName("binding")
+        card.setAttribute(Qt.WA_StyledBackground)
+        card.setStyleSheet("#binding {background: rgba(45,145,215,22); border: 1px solid rgba(45,145,215,95); border-radius: 8px}")
+        binding = QVBoxLayout(card)
+        row = QHBoxLayout()
+        heading = label("游戏队伍绑定")
+        heading.setStyleSheet("font-size: 16px; font-weight: 600")
+        row.addWidget(heading)
+        self.team = QComboBox()
+        self.team.setAccessibleName("游戏队伍绑定")
+        self.team.addItems(TEAM_NAMES)
+        self.team.activated.connect(lambda: self.persist(self.current))
+        row.addWidget(self.team)
+        row.addStretch()
+        row.addWidget(label("自动保存"))
+        binding.addLayout(row)
+        binding.addWidget(label(TEAM_ORDER))
+        self.team_hint = label()
+        self.team_hint.setWordWrap(True)
+        binding.addWidget(self.team_hint)
+        root.addWidget(card)
+        self.help_text = label()
         self.help_text.setWordWrap(True)
         root.addWidget(self.help_text)
         self.roster = QWidget()
@@ -484,35 +560,84 @@ class BattlePlanTab(QWidget):
         root.addWidget(self.tabs, 1)
         self.open_plan(next(iter(self.library.plans), None))
 
+    def guide(self):
+        from ok.ui.qt.kit.dialogs import Dialog
+
+        message = (
+            f"<b>{BOSS_HINT}</b>"
+            "<p><b>① 制作排轴</b><br>打开排轴网站，选择单队阵容和战斗服，逐回合设置技能和换位。</p>"
+            "<p><b>② 导出 JPG 原图</b><br>在 HBR Axle Tool 导出单队原图，请勿截图或压缩。已有原图可直接进入下一步。</p>"
+            "<p><b>③ 导入方案</b><br>拖入原图或点击「导入新方案」。修改已有排轴请点击「更新方案」。</p>"
+            f"<p><b>④ 绑定游戏队伍</b><br>{TEAM_ORDER}<br>"
+            "○　○　●　○　…　从左数第 3 个圆点代表第 3 队。<br>"
+            "请核对游戏内的角色和站位，助手不会自动配队。</p>"
+            "<p><b>⑤ 在梦幻螺旋中使用</b><br>道中或 Boss 战斗选择「战斗方案」，再选方案名称。两段战斗共用一支队伍。</p>"
+            f"<p>{TARGET_HINT}</p>"
+        )
+        dialog = Dialog(self, "从排轴到出击", message, ok_text="知道了", width=580, scroll_message=True)
+        dialog.message_label.setTextFormat(Qt.RichText)
+        dialog.set_cancel_visible(False)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
+    def manage_pairs(self):
+        PairDialog(self.library, self.library.mapping_keys()[0], self).exec()
+
+    def select_plan(self, item, previous):
+        if item:
+            self.open_plan(item.data(Qt.UserRole))
+
+    def refresh_binding(self):
+        index = self.team.currentIndex()
+        action = f"出击时切换到第 {index} 队" if index else "使用当前队伍，不切换"
+        self.team_hint.setText(action + "。请在游戏内按方案阵容和站位配队。")
+        with QSignalBlocker(self.picker):
+            if self.plan_items.keys() != self.library.plans.keys():
+                self.picker.clear()
+                self.plan_items.clear()
+                for name, plan in self.library.plans.items():
+                    item = QListWidgetItem(f"{name}\n{TEAM_NAMES[plan['team']]}", self.picker)
+                    item.setData(Qt.UserRole, name)
+                    item.setToolTip(name)
+                    self.plan_items[name] = item
+            if self.current:
+                item = self.plan_items[self.current]
+                item.setText(f"{self.current}\n{TEAM_NAMES[index]}")
+                self.picker.setCurrentItem(item)
+
     def open_website(self):
         if not QDesktopServices.openUrl(QUrl(AXLE_URL)):
             QMessageBox.warning(self, "无法打开浏览器", f"请在浏览器中打开 {AXLE_URL}")
 
     def open_plan(self, name):
         self.current = name
-        self.picker.clear()
-        self.picker.addItems(list(self.library.plans))
-        self.picker.setCurrentText(name or "")
+        self.welcome.setVisible(not name)
+        self.editor.setVisible(bool(name))
         self.title.setText(name or "")
         self.team.setCurrentIndex(self.library.plans[name]["team"] if name else 0)
         self.axis = self.raw = None
-        self.help_text.setText("导入 HBR Axle Tool 的 JPG 原图即可新建方案。修改会自动保存。")
+        self.refresh_binding()
         if name:
             try:
                 self.raw = self.library.load(name)
                 self.axis = read_jpg(self.raw)
             except (ValueError, OSError) as exc:
-                self.help_text.setText(f"读取失败，请替换 JPG。{exc}")
+                self.help_text.setText(f"读取失败，请点击「更新方案」重新选择 JPG 原图。{exc}")
         for w in (self.title, self.team, self.copy):
             w.setEnabled(bool(self.axis))
         for w in (self.remove, self.replace):
             w.setEnabled(bool(name))
         self.tabs.setCurrentIndex(0)
         self.roster.setVisible(bool(self.axis))
-        self.help_text.setVisible(not self.axis)
         self.tabs.setVisible(bool(self.axis))
         if not self.axis:
             return
+        warning = compatibility(self.axis)
+        self.help_text.setStyleSheet(
+            "background: rgba(224,157,39,32); border-left: 3px solid #d69227; padding: 5px" if warning else "")
+        self.help_text.setText(warning or TARGET_HINT)
         icons = portraits(self.raw)
         for i, (role, style, _) in enumerate(self.axis.team):
             icon, member = self.members[i]
@@ -537,12 +662,76 @@ class BattlePlanTab(QWidget):
         return name
 
     def browse(self, replace):
-        path, _ = QFileDialog.getOpenFileName(self, "导入 HBR Axle Tool 原图", "", "JPG 排轴 (*.jpg *.jpeg)")
+        title = f"更新「{self.current}」的排轴" if replace else "导入 HBR Axle Tool 原图"
+        path, _ = QFileDialog.getOpenFileName(self, title, "", "JPG 排轴 (*.jpg *.jpeg)")
         if path:
-            try:
-                self.assign(Path(path).read_bytes(), replace)
-            except (ValueError, OSError) as exc:
-                QMessageBox.warning(self, "无法导入", str(exc))
+            self.import_file(path, replace)
+
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls()
+        if len(urls) == 1 and Path(urls[0].toLocalFile()).suffix.lower() in (".jpg", ".jpeg"):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        event.setDropAction(Qt.CopyAction)
+        event.accept()
+        self.import_file(event.mimeData().urls()[0].toLocalFile(), False)
+
+    def import_file(self, path, replace):
+        try:
+            raw = Path(path).read_bytes()
+            axis = read_jpg(raw)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "无法导入", f"{exc}\n请选择排轴网站导出的 JPG 原图，避免截图或压缩。")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("更新方案" if replace else "导入新方案")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(label("方案名称"))
+        title = QLineEdit(self.current if replace else self.unique(axis.title[:50] or "新方案"))
+        title.setMaxLength(60)
+        title.setReadOnly(replace)
+        layout.addWidget(title)
+        layout.addWidget(label(f"方案阵容 · {len(axis.steps)} 行行动 · {sum(s.enter for s in axis.steps)} 次确认"))
+        icons = portraits(raw)
+        lineup = QHBoxLayout()
+        for i, (role, style, _) in enumerate(axis.team):
+            column = QVBoxLayout()
+            if icons:
+                icon = label()
+                icon.setPixmap(icons[i])
+                column.addWidget(icon, 0, Qt.AlignCenter)
+            member = label(display_name(role))
+            member.setToolTip(style)
+            column.addWidget(member, 0, Qt.AlignCenter)
+            lineup.addLayout(column)
+        layout.addLayout(lineup)
+        layout.addWidget(label("游戏队伍绑定 · " + TEAM_ORDER))
+        team = QComboBox()
+        team.setAccessibleName("游戏队伍绑定")
+        team.addItems(TEAM_NAMES)
+        team.setCurrentIndex(self.team.currentIndex() if replace else 0)
+        team.setEnabled(not replace)
+        layout.addWidget(team)
+        layout.addWidget(label("请在游戏内配好对应角色和站位，助手不会自动配队。"))
+        if replace:
+            layout.addWidget(label("将覆盖原排轴，保留方案名称、队伍绑定和任务选择。"))
+            if self.axis and axis.team != self.axis.team:
+                layout.addWidget(label("阵容已变化，请重新核对绑定的游戏队伍。"))
+        warning = compatibility(axis)
+        if warning:
+            note = label(warning)
+            note.setWordWrap(True)
+            layout.addWidget(note)
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        buttons.addWidget(button("取消", dialog.reject))
+        buttons.addWidget(button("确认更新" if replace else "确认导入", dialog.accept))
+        layout.addLayout(buttons)
+        while dialog.exec():
+            if self.persist(title.text().strip(), raw, create=not replace, team=team.currentIndex()):
+                break
+        dialog.deleteLater()
 
     def assign(self, raw, replace=False):
         axis = read_jpg(raw)
@@ -572,6 +761,7 @@ class BattlePlanTab(QWidget):
             self.open_plan(name)
         else:
             self.title.setText(name)
+            self.refresh_binding()
         return True
 
     def manage_skills(self):
@@ -605,8 +795,10 @@ class BattlePlanTab(QWidget):
                 text = "—"
                 if m.skill:
                     text = display_name(m.role) + "\n" + skill_name(m.role, m.skill, self.library.overrides)
-                    if m.target:
-                        text += " → " + display_name(m.target)
+                if m.target:
+                    text += "\n忽略目标 · " + display_name(m.target)
+                if m.form:
+                    text += "\n不支持切换形态"
                 cells.append(text)
             confirm = "Enter" if s.enter else "—"
             if s.start_od and not s.enter:

@@ -1,4 +1,5 @@
 """把单队排轴转换为前排换位、技能和回合确认。"""
+import logging
 import re
 from dataclasses import dataclass
 
@@ -26,8 +27,10 @@ def compile_axis(axis, overrides):
         for dest, move in enumerate(step.moves):
             if not move.role:
                 continue
-            if move.target or move.form:
-                raise ValueError(f"第 {i} 行尚不支持指定目标或切换形态")
+            if move.form:
+                raise ValueError(f"第 {i} 行尚不支持切换形态")
+            if move.target:
+                logging.getLogger(__name__).warning("第 %s 行 %s 忽略指定目标 %s", i, move.role, move.target)
             src = order.index(move.role)
             if src != dest:
                 swaps.append((src + 1, dest + 1))

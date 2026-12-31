@@ -5,10 +5,21 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from dream_spiral import CardScreen, DreamSpiralTask, FLOORS, SOURCES
+from dream_spiral import CardScreen, DreamSpiralTask, FLOORS, SOURCES, member_matches
 
 
 class DreamSpiralTests(unittest.TestCase):
+    def test_member_ocr(self):
+        for expected, seen in (("朝仓可怜", "朝仓一可怜"), ("茅森月歌", "一茅森月歌"),
+                               ("大岛一千子", "大岛一千子丨"), ("逢川惠", "逢惠"),
+                               ("和泉由希", "和泉由稀"), ("夏洛塔・斯科波夫斯卡娅", "夏洛一塔斯科…")):
+            with self.subTest(seen=seen):
+                self.assertTrue(member_matches(expected, seen))
+        for expected, seen in (("水濑莓", "水濑李"), ("水濑李", "水濑"), ("白虎", "白"),
+                               ("朝仓可怜", "一茅森月歌"), ("茅森月歌", ""), ("手冢", "道具")):
+            with self.subTest(seen=seen):
+                self.assertFalse(member_matches(expected, seen))
+
     @patch("dream_spiral_cards.monotonic")
     def test_maximum_retries_but_resource_confirmation_is_sent_once(self, clock):
         t = self.task

@@ -71,6 +71,23 @@ class DailyDrawTests(unittest.TestCase):
             self.assertFalse(self.task.result())
         self.assertEqual(self.task.tap.call_count, 2)
 
+    def test_advance_without_skip_only_during_animation(self):
+        t = self.task
+        t.sleep = Mock()
+        t.text_at = Mock(return_value="")
+        t.lottery_labels = Mock(return_value=[])
+        self.assertFalse(t.result())
+        t.tap.assert_called_once_with(640, 360)
+        t.sleep.assert_called_once_with(1)
+
+        t.tap.reset_mock()
+        t.text_at.return_value = "普通扭蛋"
+        self.assertFalse(t.result())
+        t.text_at.return_value = ""
+        t.lottery_labels.side_effect = [["扭蛋结果"], []]
+        self.assertFalse(t.result())
+        t.tap.assert_not_called()
+
     def test_both_results_in_final_preview(self):
         with TemporaryDirectory() as folder, patch("app_notifications.LOTTERY_DIR", Path(folder)):
             self.task.read = Mock(side_effect=lambda x, *_: [

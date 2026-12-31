@@ -34,6 +34,60 @@ def jpg(other=False, reverse=False, no_exif=False, **changes):
 
 
 class ImportTests(unittest.TestCase):
+    def test_ignore_target_only(self):
+        from dataclasses import replace
+        from battle_player import compile_axis
+        axis = read_jpg(jpg())
+        step = axis.steps[1]
+        move = step.moves[0]
+        def modified(**changes):
+            row = replace(step, moves=(replace(move, **changes), *step.moves[1:]))
+            return replace(axis, steps=(axis.steps[0], row, *axis.steps[2:]))
+
+        with self.assertLogs("battle_player", level="WARNING"):
+            rounds = compile_axis(axis, {})
+        expected = compile_axis(modified(target=""), {})
+        self.assertTrue(rounds[1].skills)
+        self.assertEqual(rounds[1].skills, expected[1].skills)
+        self.assertEqual(rounds[1].swaps, expected[1].swaps)
+        self.assertEqual(rounds[2:], expected[2:])
+        with self.assertRaisesRegex(ValueError, "切换形态"):
+            compile_axis(modified(form="切换"), {})
+
+    def test_confirm_import_and_update(self):
+        from pathlib import Path
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QLabel
+        from battle_plan_tab import BattlePlanTab, TEAM_ORDER
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as tmp:
+            w = BattlePlanTab(tmp)
+            path = Path(tmp) / "axis.jpg"
+            path.write_bytes(jpg())
+
+            def confirm(dialog):
+                self.assertTrue(any(TEAM_ORDER in x.text() for x in dialog.findChildren(QLabel)))
+                team = dialog.findChild(QComboBox)
+                if team.isEnabled():
+                    team.setCurrentIndex(3)
+                else:
+                    self.assertEqual(team.currentIndex(), 3)
+                return QDialog.Accepted
+
+            with patch.object(QDialog, "exec", confirm):
+                w.import_file(path, False)
+                self.assertIn("忽略目标", w.steps.item(1, 1).text())
+                self.assertIn("第 3 队", w.picker.currentItem().text())
+                path.write_bytes(jpg(other=True))
+                w.import_file(path, True)
+            self.assertEqual(Library(tmp).plans["测试"]["team"], 3)
+            self.assertEqual(w.axis.team[-1][0], "庚")
+            w.duplicate()
+            w.picker.setCurrentRow(0)
+            self.assertEqual(w.current, "测试")
+            w.close()
+            app.processEvents()
+
     def test_shared_skill_editor(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication

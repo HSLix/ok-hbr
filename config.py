@@ -48,7 +48,11 @@ config = {
     ),
     "gui_icon": str(Path(__file__).resolve().with_name("oitama.ico")),
     "my_app": ["app_notifications", "HbrApp"],
-    "custom_tabs": [["battle_plan_tab", "BattlePlanTab"]],
+    "custom_tabs": [
+        ["task_tabs", "DailyTab"],
+        ["task_tabs", "FarmingTab"],
+        ["battle_plan_tab", "BattlePlanTab"],
+    ],
     "game_name": "炽焰天穹",
     "ocr": {"default": {"lib": "onnxocr", "params": {"use_npu": False}}},
     "onetime_tasks": [
@@ -60,6 +64,7 @@ config = {
         ["daily_stamina", "RepeatOrbTask"],
         ["dream_spiral", "DreamSpiralTask"],
         ["encounter", "EncounterTask"],
+        ["arts_battle", "ArtsBattleTask"],
         ["mission_reward", "MissionRewardTask"],
         ["gift_reward", "GiftRewardTask"],
         ["event_deadline", "EventDeadlineTask"],
