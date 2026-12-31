@@ -422,6 +422,7 @@ class DreamSpiralTask(LoginBonusMixin, TeamBattleTask):
         choice = self.plan_team if self.plan_team == TEAM_OPTIONS[0] else f"第 {self.plan_team} 队"
         self.info_set("出击队伍", choice)
         if boss or road:
+            screen.partners = library.partners
             if boss:
                 screen.rounds = compile_axis(axes["战斗方案"], library.overrides)
             if road:

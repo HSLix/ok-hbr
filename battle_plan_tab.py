@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QTabWidget, QVBoxLayout, QWidget,
 )
 
-from battle_plan import (Library, NO_PLAN, PLAN_DIR, default_skill, display_name,
+from battle_plan import (DEFAULT_PAIRS, Library, NO_PLAN, PLAN_DIR, default_skill, display_name,
                          read_jpg, skill_key, skill_name)
 
 
@@ -137,6 +137,95 @@ def store_correction(grid, item, library):
         item.setToolTip(value)
 
 
+class PairDialog(QDialog):
+    def __init__(self, library, keys, parent=None):
+        super().__init__(parent)
+        self.library = library
+        self.options = {}
+        for role, key in keys:
+            self.options.setdefault(role, []).append(key)
+        self.setWindowTitle("共槽技能管理")
+        self.resize(820, 500)
+        layout = QVBoxLayout(self)
+        layout.addWidget(label("选择同一角色的两个技能，也可直接输入技能名。保存后对所有方案生效。"))
+        self.grid = table(["角色", "技能 A", "技能 B", "操作"])
+        self.grid.verticalHeader().setDefaultSectionSize(40)
+        self.grid.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)
+        self.grid.setColumnWidth(0, 160)
+        self.grid.horizontalHeader().setSectionResizeMode(3, QHeaderView.Fixed)
+        self.grid.setColumnWidth(3, 72)
+        layout.addWidget(self.grid)
+        bar = QHBoxLayout()
+        bar.addWidget(button("新增一组", self.add_pair))
+        bar.addWidget(button("恢复默认", lambda: self.populate(DEFAULT_PAIRS)))
+        bar.addStretch()
+        bar.addWidget(button("取消", self.reject))
+        bar.addWidget(button("保存", self.save))
+        layout.addLayout(bar)
+        self.populate(library.pairs)
+
+    def populate(self, pairs):
+        self.grid.setRowCount(0)
+        for pair in pairs:
+            self.add_pair(*pair)
+        self.grid.scrollToTop()
+
+    def add_pair(self, role=None, left="", right=""):
+        row = self.grid.rowCount()
+        self.grid.insertRow(row)
+        character = QComboBox()
+        for key in self.options:
+            character.addItem(display_name(key), key)
+        if role and role not in self.options:
+            character.addItem(display_name(role), role)
+        if role:
+            character.setCurrentIndex(character.findData(role))
+        self.grid.setCellWidget(row, 0, character)
+        def remove():
+            self.grid.removeRow(self.grid.indexAt(character.pos()).row())
+
+        self.grid.setCellWidget(row, 3, button("删除", remove))
+        fields = [QComboBox(), QComboBox()]
+        for col, field in enumerate(fields, 1):
+            field.setEditable(True)
+            field.setInsertPolicy(QComboBox.NoInsert)
+            self.grid.setCellWidget(row, col, field)
+
+        def refresh(values=("", "")):
+            role = character.currentData()
+            for field, value in zip(fields, values):
+                field.clear()
+                for key in self.options.get(role, []):
+                    field.addItem(skill_name(role, key, self.library.overrides), key)
+                field.setCurrentIndex(field.findData(value))
+                if value and field.currentIndex() < 0:
+                    field.setEditText(value)
+
+        character.currentIndexChanged.connect(lambda _: refresh())
+        refresh((left, right))
+        self.grid.selectRow(row)
+        self.grid.scrollToBottom()
+
+    def save(self):
+        pairs = []
+        for row in range(self.grid.rowCount()):
+            role, *fields = (self.grid.cellWidget(row, col) for col in range(3))
+            pair = [role.currentData()]
+            for field in fields:
+                text = field.currentText().strip()
+                index = field.currentIndex()
+                if index < 0 or field.itemText(index) != text:
+                    index = field.findText(text)
+                pair.append(field.itemData(index) if index >= 0 else text)
+            pairs.append(pair)
+        try:
+            self.library.set_pairs(pairs)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "无法保存共槽技能", str(exc))
+            return
+        self.accept()
+
+
 class MappingDialog(QDialog):
     def __init__(self, library, parent=None):
         super().__init__(parent)
@@ -160,6 +249,7 @@ class MappingDialog(QDialog):
         self.status = QComboBox()
         self.status.addItems(["全部映射", "已手动纠正", "待核对", "已导入方案使用"])
         filters.addWidget(self.status)
+        filters.addWidget(button("共槽技能管理", lambda: PairDialog(library, self.keys, self).exec()))
         layout.addLayout(filters)
         if failed:
             warning = label("无法读取以下方案，使用情况可能不完整：" + "、".join(failed))

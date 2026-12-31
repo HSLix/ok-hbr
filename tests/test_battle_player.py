@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from battle_plan import Axis, Move, Step, parse_axis
+from battle_plan import DEFAULT_PAIRS, Axis, Move, Step, display_name, parse_axis, skill_name
 from app_notifications import REMINDER_TITLE
 from battle_player import BattleError, BattlePlayer, compile_axis, skill_distance
 from dream_spiral_cards import CardScreen
@@ -23,6 +23,39 @@ def axis_with_od(after):
 
 
 class PlayerTests(unittest.TestCase):
+    def test_shared_skills_follow_visible_form(self):
+        for index, (role, a, b) in enumerate(DEFAULT_PAIRS):
+            pair = tuple(skill_name(role, key, {}) for key in (a, b))
+            for current, target in (pair, pair[::-1]):
+                with self.subTest(current=current, target=target):
+                    task = Mock()
+                    task.viewport.inverse.side_effect = lambda x, y: (x, y)
+                    task.wait_until.side_effect = lambda check, **kwargs: check()
+                    row = index % 3
+                    y = (158, 282, 406)[row]
+                    before = SimpleNamespace(name=current, x=450, y=y)
+                    after = SimpleNamespace(name=target, x=450, y=y)
+                    task.read.side_effect = [[before], [after], [after]]
+                    player = BattlePlayer(task)
+                    player.menu = Mock(return_value=True)
+                    self.assertIs(player.find_skill(target, display_name(role)), after)
+                    self.assertIs(player.find_skill(target, display_name(role)), after)
+                    task.tap.assert_called_once_with(*((1228, 198), (1206, 321), (1186, 445))[row])
+
+    def test_switch_requires_confirmation_on_same_row(self):
+        task = Mock()
+        task.wait_until.side_effect = lambda check, **kwargs: check()
+        player = BattlePlayer(task)
+        player.menu = Mock(return_value=True)
+        player.skill_titles = Mock(side_effect=[
+            [(2, SimpleNamespace(name="红尖晶石"))],
+            [(2, SimpleNamespace(name="红尖晶石")), (0, SimpleNamespace(name="堇青石"))],
+        ])
+        with self.assertRaisesRegex(BattleError, "未确认"):
+            player.find_skill("堇青石", "朝仓可怜")
+        task.tap.assert_called_once()
+        task.precise_click.assert_not_called()
+
     def test_restore_focus_before_skill_click(self):
         task = Mock()
         window = task.executor.method.hwnd_window

@@ -34,6 +34,32 @@ def jpg(other=False, reverse=False, no_exif=False, **changes):
 
 
 class ImportTests(unittest.TestCase):
+    def test_shared_skill_editor(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from battle_plan_tab import PairDialog
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as tmp:
+            library = Library(tmp)
+            keys, _, _ = library.mapping_keys()
+            dialog = PairDialog(library, keys)
+            dialog.show()
+            app.processEvents()
+            self.assertEqual(dialog.grid.rowCount(), 8)
+            self.assertEqual(dialog.grid.cellWidget(3, 1).currentText(), "红尖晶石")
+            dialog.grid.cellWidget(3, 3).click()
+            dialog.add_pair("朝倉 可憐", "紅色尖晶石", "新形态")
+            dialog.save()
+            library = Library(tmp)
+            self.assertEqual(len(library.pairs), 8)
+            library.set_translation("朝倉 可憐", "紅色尖晶石", "红宝石")
+            self.assertEqual(Library(tmp).partners["朝仓可怜", "新形态"], "红宝石")
+            with self.assertRaises(ValueError):
+                library.set_pairs([*library.pairs, ("朝倉 可憐", "新形态", "另一技能")])
+            self.assertEqual(Library(tmp).pairs, library.pairs)
+            library.set_pairs([])
+            self.assertEqual(Library(tmp).partners, {})
+
     def test_od_special_and_partial_extra_turn(self):
         axis = read_jpg(jpg())
         self.assertEqual([s.enter for s in axis.steps], [False, True, False, True])

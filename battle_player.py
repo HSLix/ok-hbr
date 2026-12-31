@@ -2,7 +2,7 @@
 import re
 from dataclasses import dataclass
 
-from battle_plan import Step, display_name, names, skill_name
+from battle_plan import DEFAULT_PAIRS, Step, clean_skill as clean, display_name, names, skill_name, skill_partners
 
 ACTION_TIMEOUT = 120
 
@@ -37,10 +37,6 @@ def compile_axis(axis, overrides):
                 skills.append((dest + 1, display_name(move.role), name))
         rounds.append(Round(step, tuple(swaps), tuple(skills)))
     return rounds
-
-
-def clean(text):
-    return re.sub(r'[\s，,。！!·]', '', text).upper().replace("＋", "+")
 
 
 def edit_distance(left, right):
@@ -82,7 +78,8 @@ def skill_distance(target, title, alternatives):
 
 
 class BattlePlayer:
-    def __init__(self, task, finished=None):
+    def __init__(self, task, finished=None, partners=None):
+        self.partners = skill_partners(DEFAULT_PAIRS, {}) if partners is None else partners
         self.t = task
         self.finished = finished
 
@@ -158,23 +155,57 @@ class BattlePlayer:
         if not self.t.wait_until(self.menu, time_out=5, settle_time=0):
             self.wait(opened, f"未打开 {slot} 号位技能栏", 10)
 
+    def skill_titles(self):
+        for box in self.t.read(360, 125, 940, 514):
+            x, y = self.t.viewport.inverse(box.x, box.y)
+            for row, top in enumerate((158, 282, 406)):
+                if 390 < x < 530 and abs(y - top) < 16:
+                    yield row, box
+
+    def switch_skill(self, row, name):
+        # 技能栏向左倾斜，切换按钮随可见行移动。
+        point = ((1228, 198), (1206, 321), (1186, 445))[row]
+        self.check_focus()
+        self.t.log_info(f"第 {row + 1} 行切换为「{name}」")
+        self.t.tap(*point)
+        self.t.sleep(.35)
+        target = clean(name)
+
+        def switched():
+            matches = [box for index, box in self.skill_titles()
+                       if index == row and clean(box.name) == target]
+            return matches[0] if len(matches) == 1 else None
+
+        box = self.t.wait_until(switched, time_out=4, settle_time=0)
+        if not box:
+            raise BattleError(f"未确认第 {row + 1} 行已切换为「{name}」")
+        return box
+
     def find_skill(self, name, role=""):
         # 三行标题随列表滚动，限制标题高度，避免点到描述里的技能名。
         target = clean(name)
+        partner = self.partners.get((role, target))
         alternatives = skill_candidates(role)
         seen = set()
         for _ in range(16):
             hits = []
-            for b in self.t.read(360, 125, 940, 514):
-                x, y = self.t.viewport.inverse(b.x, b.y)
-                if 390 < x < 530 and min(abs(y - h) for h in (158, 282, 406)) < 16:
-                    seen.add(b.name)
-                    distance = skill_distance(target, clean(b.name), alternatives)
-                    if distance is not None:
-                        hits.append((distance, b))
+            for row, b in self.skill_titles():
+                seen.add(b.name)
+                title = clean(b.name)
+                if partner:
+                    if title in (target, partner):
+                        hits.append((0, b, row))
+                    continue
+                distance = skill_distance(target, title, alternatives)
+                if distance is not None:
+                    hits.append((distance, b, row))
             hits.sort(key=lambda hit: hit[0])
             if hits and (len(hits) == 1 or hits[0][0] < hits[1][0]):
-                distance, box = hits[0]
+                distance, box, row = hits[0]
+                if partner and clean(box.name) == partner:
+                    if not self.menu():
+                        break
+                    return self.switch_skill(row, name)
                 if distance:
                     self.t.log_info(f"技能模糊匹配「{box.name}」→「{name}」，相差 {distance} 字")
                 return box

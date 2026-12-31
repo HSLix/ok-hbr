@@ -232,6 +232,7 @@ class CardScreen:
         self.continue_guard = RepeatGuard()
         self.rounds = None
         self.road_rounds = None
+        self.partners = None
         self.energy_battles = None
         self.in_energy_battle = False
 
@@ -524,7 +525,7 @@ class CardScreen:
     def play_plan(self, *, expect_victory=False, road=False):
         """战斗已结束或单独试跑完成时返回 True，异常交接后返回 False。"""
         finished = self.road_finished if road else self.battle_finished
-        player = BattlePlayer(self.t, finished)
+        player = BattlePlayer(self.t, finished, self.partners)
         battle = "道中战斗" if road else "Boss 战"
         try:
             if player.play(self.road_rounds if road else self.rounds) is False:

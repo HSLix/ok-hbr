@@ -36,6 +36,43 @@ def skill_name(role, skill, overrides):
     return overrides.get(role, {}).get(skill_key(skill)) or default_skill(role, skill) or skill
 
 
+# 保存排轴原名，运行时与方案共用国服译名和手动纠正。
+DEFAULT_PAIRS = (
+    ("茅森 月歌", "黑曜君王-闇", "黑曜君王-火"),
+    ("和泉 由希", "代碼暗影-闇", "代碼暗影-火"),
+    ("逢川 惠", "嗨到最高點！青春舞台-冰", "嗨到最高點！青春舞台-雷"),
+    ("朝倉 可憐", "紅色尖晶石", "堇青石"),
+    ("朝倉 可憐", "血腥之燃", "芬布爾之舞"),
+    ("水瀨 莓", "宇宙射線-冰", "宇宙射線-闇"),
+    ("水瀨 莓", "諸神黃昏‧新星-冰", "諸神黃昏‧新星-闇"),
+    ("白河 結奈", "蒼焰迷宮", "蒼焰螺旋"),
+)
+
+
+def clean_skill(text):
+    return re.sub(r'[\s，,。！!·]', '', text).upper().replace("＋", "+")
+
+
+def skill_partners(pairs, overrides):
+    result = {}
+    if not isinstance(pairs, (list, tuple)):
+        raise ValueError("共槽技能列表无效")
+    for i, pair in enumerate(pairs, 1):
+        if (not isinstance(pair, (list, tuple)) or len(pair) != 3
+                or not all(isinstance(v, str) and v.strip() for v in pair)):
+            raise ValueError(f"第 {i} 组请填写角色和两个技能")
+        role, a, b = pair
+        left, right = (clean_skill(skill_name(role, s, overrides)) for s in (a, b))
+        role = display_name(role)
+        if not left or not right or left == right:
+            raise ValueError(f"第 {i} 组需要两个不同的有效技能名")
+        for source, target in ((left, right), (right, left)):
+            if (role, source) in result:
+                raise ValueError(f"第 {i} 组的{role}「{source}」已在其他共槽组中")
+            result[role, source] = target
+    return result
+
+
 @dataclass(frozen=True)
 class Move:
     role: str
@@ -198,6 +235,12 @@ class Library:
         for values in self.overrides.values():
             if not isinstance(values, dict) or not all(isinstance(v, str) for v in values.values()):
                 raise ValueError("技能名纠错数据无效")
+        pairs = data.get("shared_skills", DEFAULT_PAIRS)
+        self.partners = skill_partners(pairs, self.overrides)
+        self.pairs = tuple(map(tuple, pairs))
+
+    def set_pairs(self, pairs):
+        self._commit(self.plans, self.overrides, {}, pairs=pairs)
 
     def source(self, digest):
         if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
@@ -261,10 +304,13 @@ class Library:
             keys.update((role, skill_key(skill)) for skill in info["skills"] | names()["common"])
         return sorted(keys, key=lambda k: (display_name(k[0]), k[1])), used, failed
 
-    def _commit(self, plans, overrides, files):
+    def _commit(self, plans, overrides, files, *, pairs=None):
         if (self.index.read_bytes() if self.index.exists() else None) != self.original:
             raise ValueError("方案已在其他窗口更新，请重新打开后编辑")
-        data = json.dumps({"plans": plans, "overrides": overrides}, ensure_ascii=False, indent=2).encode()
+        pairs = self.pairs if pairs is None else pairs
+        partners = skill_partners(pairs, overrides)
+        data = json.dumps({"plans": plans, "overrides": overrides, "shared_skills": pairs},
+                          ensure_ascii=False, indent=2).encode()
         for key, raw in files.items():
             if key:
                 atomic_write(self.source(key), raw)
@@ -275,6 +321,8 @@ class Library:
 
         unused = used(self.plans) - used(plans)
         self.original, self.plans, self.overrides = data, plans, overrides
+        self.partners = partners
+        self.pairs = tuple(map(tuple, pairs))
         for key in unused:
             try:
                 self.source(key).unlink(missing_ok=True)
