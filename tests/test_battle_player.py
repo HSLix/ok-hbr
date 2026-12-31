@@ -23,6 +23,29 @@ def axis_with_od(after):
 
 
 class PlayerTests(unittest.TestCase):
+    def test_restore_focus_before_skill_click(self):
+        task = Mock()
+        window = task.executor.method.hwnd_window
+        window.is_foreground.side_effect = [False, False, True]
+        task.wait_until.side_effect = lambda check, **kwargs: check()
+        player = BattlePlayer(task)
+        player.select = Mock()
+        player.ready = Mock(return_value=True)
+        player.find_skill = Mock(return_value=SimpleNamespace(x=400, y=158, width=60, height=20))
+        player.choose(1, "甲", "技能")
+        window.bring_to_front.assert_called_once()
+        task.precise_click.assert_called_once_with(430, 168)
+
+    def test_focus_timeout_blocks_skill_click(self):
+        task = Mock()
+        task.executor.method.hwnd_window.is_foreground.return_value = False
+        task.wait_until.return_value = False
+        player = BattlePlayer(task)
+        player.select = player.find_skill = Mock()
+        with self.assertRaisesRegex(BattleError, "前台"):
+            player.choose(1, "甲", "技能")
+        task.precise_click.assert_not_called()
+
     def test_maki_missing_first_stroke(self):
         task = Mock()
         task.viewport.inverse.side_effect = lambda x, y: (x, y)

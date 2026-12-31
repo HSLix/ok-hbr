@@ -118,7 +118,9 @@ class BattlePlayer:
 
     def check_focus(self):
         if not self.t.executor.method.hwnd_window.is_foreground():
-            raise BattleError("游戏失去焦点，已停止发送按键")
+            self.t.log_info("游戏失去焦点，尝试切回前台")
+            self.focus()
+            self.t.log_info("游戏已回到前台，继续排轴")
 
     def key(self, key, delay=.36):
         # Unity 不响应 PostMessage，数字必须发虚拟键，不能输入 Unicode 文本。
