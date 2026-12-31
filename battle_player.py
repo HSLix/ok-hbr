@@ -63,6 +63,16 @@ def skill_candidates(role):
     return candidates
 
 
+def title_names(target, partner, alternatives):
+    titles = alternatives | {target}
+    if partner:
+        titles.add(partner)
+        base, sep, element = target.rpartition("-")
+        if sep and element in ELEMENTS and partner[:-1] == base + "-" and partner[-1] in ELEMENTS:
+            titles.add(base)
+    return titles
+
+
 def skill_distance(target, title, alternatives):
     if title == target:
         return 0
@@ -202,17 +212,28 @@ class BattlePlayer:
         if not self.t.wait_until(self.menu, time_out=5, settle_time=0):
             self.wait(opened, f"未打开 {slot} 号位技能栏", 10)
 
-    def skill_titles(self):
+    def skill_titles(self, known=()):
         if self.background:
-            # 拖动后列表可能停在半行，用同一帧的 SP 消耗定位标题，排除说明文字。
+            # 拖动后可能停在半行。消耗标记允许标题 OCR 有误，完整技能名也能独立定位。
             anchors = [self.t.viewport.inverse(b.x, b.y)[1]
                        for b in self.t.read(993, 113, 1190, 516)
-                       if clean(b.name).startswith("SP")]
-            for box in self.t.read(360, 125, 940, 514):
+                       if clean(b.name).startswith(("SP", "EP", "CT"))]
+            previous_title = None
+            for box in sorted(self.t.read(360, 125, 940, 514), key=lambda b: b.y):
                 x, y = self.t.viewport.inverse(box.x, box.y)
-                if 390 < x < 530 and 127 <= y <= 480 and any(
-                        abs(y + 4 - top) < 14 for top in anchors):
-                    yield min(2, round((y - 158) / 124)), box
+                if not (390 < x < 530 and 127 <= y <= 480):
+                    continue
+                anchored = any(abs(y + 4 - top) < 14 for top in anchors)
+                # 已定位行下方的两行说明也可能出现完整技能名。
+                if not anchored:
+                    if clean(box.name) not in known:
+                        continue
+                    if previous_title is not None and 22 <= y - previous_title <= 90:
+                        continue
+                    if any(22 <= y - top <= 90 for top in anchors):
+                        continue
+                previous_title = y
+                yield min(2, round((y - 158) / 124)), box
             return
         for box in self.t.read(360, 125, 940, 514):
             x, y = self.t.viewport.inverse(box.x, box.y)
@@ -254,9 +275,10 @@ class BattlePlayer:
         self.click(*point)
         self.t.sleep(.35)
         target = clean(name)
+        known = title_names(target, partner, set())
 
         def switched():
-            matches = [box for index, box in self.skill_titles()
+            matches = [box for index, box in self.skill_titles(known)
                        if (abs(self.t.viewport.inverse(box.x, box.y)[1] - y) < 14
                            if self.background else index == row)
                        and self.visible_skill(index, box, target, partner) == target]
@@ -272,12 +294,13 @@ class BattlePlayer:
         target = clean(name)
         partner = self.partners.get((role, target))
         alternatives = skill_candidates(role)
+        known = title_names(target, partner, alternatives)
         seen = set()
         previous = None
         direction = "down"
         for _ in range(24 if self.background else 16):
             hits = []
-            titles = list(self.skill_titles())
+            titles = list(self.skill_titles(known))
             for row, b in titles:
                 seen.add(b.name)
                 title = self.visible_skill(row, b, target, partner)
@@ -308,8 +331,8 @@ class BattlePlayer:
                 # 小幅滚动后可见标题可能完全相同，位置也不变才视为到达边界。
                 current = [(clean(b.name), self.t.viewport.inverse(b.x, b.y)[1]) for _, b in titles]
                 if not current:
-                    self.wait(lambda: self.menu() and bool(list(self.skill_titles())),
-                              "无法定位技能标题和 SP，停止拖动", 3)
+                    self.wait(lambda: self.menu() and bool(list(self.skill_titles(known))),
+                              "未识别到技能名或 SP/EP/CT 对应的标题，停止拖动", 3)
                     continue
                 if previous and len(current) == len(previous) and all(
                         a == b and abs(y - old_y) < 10
@@ -318,7 +341,7 @@ class BattlePlayer:
                     self.t.executor.next_frame(time_out=2)
                     if not self.menu():
                         break
-                    if [clean(b.name) for _, b in self.skill_titles()] != [a for a, _ in current]:
+                    if [clean(b.name) for _, b in self.skill_titles(known)] != [a for a, _ in current]:
                         continue
                     if direction == "up":
                         break
@@ -379,7 +402,8 @@ class BattlePlayer:
                     target = clean(name)
                     partner = self.partners.get((role, target))
                     if self.background:
-                        matches = [b for row, b in self.skill_titles()
+                        known = title_names(target, partner, set())
+                        matches = [b for row, b in self.skill_titles(known)
                                    if self.visible_skill(row, b, target, partner) == target]
                         return matches[0] if len(matches) == 1 else None
                     candidates = (self.skill_titles() if partner else

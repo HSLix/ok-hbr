@@ -384,6 +384,40 @@ class PlayerTests(unittest.TestCase):
         self.assertIs(self.p.find_skill("驱动增益"), title)
         self.p.key.assert_not_called()
 
+    def test_cost_anchor_allows_ocr_typo(self):
+        self.p.background = True
+        self.task.viewport = Viewport(1280, 720)
+        title = SimpleNamespace(name="新星消徐", x=448, y=286)
+        for marker in ("SP 3", "EP 7", "CT 2"):
+            with self.subTest(marker=marker):
+                self.task.read.side_effect = [[SimpleNamespace(name=marker, x=1086, y=290)], [title]]
+                self.assertIs(self.p.find_skill("新星消除", "七濑七海"), title)
+        self.p.key.assert_not_called()
+
+    def test_title_without_cost_after_scroll(self):
+        self.p.background = True
+        self.task.viewport = Viewport(1280, 720)
+        title = SimpleNamespace(name="新星 消除", x=448, y=234)
+        self.task.read.side_effect = [[], [title]]
+        self.assertIs(self.p.find_skill("新星消除", "七濑七海"), title)
+        self.p.key.assert_not_called()
+
+    def test_missing_ep_does_not_match_description_under_sp(self):
+        self.p.background = True
+        self.task.viewport = Viewport(1280, 720)
+        title = SimpleNamespace(name="新星消除", x=448, y=282)
+        self.task.read.side_effect = [[SimpleNamespace(name="SP 3", x=1090, y=162)],
+                                      [SimpleNamespace(name="新星消除", x=455, y=203), title]]
+        self.assertIs(self.p.find_skill("新星消除", "七濑七海"), title)
+
+    def test_known_title_excludes_description_without_any_cost(self):
+        self.p.background = True
+        self.task.viewport = Viewport(1280, 720)
+        title = SimpleNamespace(name="新星消除", x=448, y=282)
+        self.task.read.side_effect = [[], [SimpleNamespace(name="深藏的心意", x=466, y=158),
+                                          SimpleNamespace(name="新星消除", x=455, y=192), title]]
+        self.assertIs(self.p.find_skill("新星消除", "七濑七海"), title)
+
     def test_background_fallback_without_keyboard(self):
         screen = CardScreen(self.task)
         screen.start_battle_auto = Mock()
