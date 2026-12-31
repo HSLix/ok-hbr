@@ -141,6 +141,8 @@ class DreamSpiralTask(LoginBonusMixin, TeamBattleTask):
         self.default_config["能量耗尽后再战5次"] = False
         self.config_description["能量耗尽后再战5次"] = "从「已将能量用尽」提示开始计数，第五战后停止探索并主动撤退。关闭时不再追加战斗，确认提示后停止探索并主动撤退。"
         self.default_config.update({"Boss 战斗": "手动接管", "战斗方案": NO_PLAN, "排轴异常处理": "切换至 AUTO FULL"})
+        self.default_config["后台排轴（实验）"] = False
+        self.config_description["后台排轴（实验）"] = "仅接管当前 AUTO OFF 战斗，需要 WGC。请勿最小化或操作鼠标。支持超频和魔界骑兵。失败停止，不切换 AUTO。"
         self.config_type["Boss 战斗"] = {
             "options": ["手动接管", "战斗方案", "AUTO FULL"],
             "sub_configs": {"战斗方案": ["战斗方案", "排轴异常处理"]}}
@@ -440,6 +442,9 @@ class DreamSpiralTask(LoginBonusMixin, TeamBattleTask):
         screen = CardScreen(self)
         boss = self.config.get("Boss 战斗") == "战斗方案"
         road = self.config.get("道中战斗") == "战斗方案"
+        background = self.config.get("后台排轴（实验）") is True
+        if background and not (boss or road):
+            raise ValueError("后台排轴需要先选择战斗方案")
         library = Library() if boss or road else None
         self.plan_team, self.plan_members, axes = resolve_plans(self.config, library)
         choice = self.plan_team if self.plan_team == TEAM_OPTIONS[0] else f"第 {self.plan_team} 队"
@@ -450,6 +455,14 @@ class DreamSpiralTask(LoginBonusMixin, TeamBattleTask):
                 screen.rounds = compile_axis(axes["战斗方案"], library.overrides)
             if road:
                 screen.road_rounds = compile_axis(axes["道中战斗方案"], library.overrides)
+            if background:
+                finished = screen.battle_finished if boss else screen.road_finished
+                player = BattlePlayer(self, finished, screen.partners, background=True)
+                player.background_window()
+                if screen.battle_auto_state() != "AUTOOFF" or not player.ready():
+                    raise RuntimeError("后台排轴仅接管当前战斗，请关闭 AUTO 并停在开始行动界面")
+                player.play(screen.rounds if boss else screen.road_rounds)
+                return
             if screen.battle_auto_state() == "AUTOOFF" and BattlePlayer(self).ready():
                 if boss:
                     screen.play_plan()

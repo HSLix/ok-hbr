@@ -192,6 +192,24 @@ class DreamSpiralTests(unittest.TestCase):
                 t.load_config()
                 self.assertEqual(t.config["Boss 战斗"], "AUTO FULL")
 
+    @patch("dream_spiral.BattlePlayer")
+    @patch("dream_spiral.CardScreen")
+    def test_background_only_runs_current_battle(self, cls, player):
+        t = self.task
+        t.config.update({"后台排轴（实验）": True, "道中战斗": "战斗方案", "Boss 战斗": "手动接管"})
+        screen = cls.return_value
+        with patch("dream_spiral.Library"), patch("dream_spiral.resolve_plans",
+                return_value=(1, [], {"道中战斗方案": "axis"})), patch("dream_spiral.compile_axis"):
+            screen.battle_auto_state.return_value = "AUTOON"
+            with self.assertRaisesRegex(RuntimeError, "关闭 AUTO"):
+                t.run_task()
+            player.return_value.play.assert_not_called()
+            screen.battle_auto_state.return_value = "AUTOOFF"
+            t.run_task()
+            player.assert_called_with(t, screen.road_finished, screen.partners, background=True)
+            player.return_value.play.assert_called_once_with(screen.road_rounds)
+            screen.play_plan.assert_not_called()
+
     @patch("dream_spiral.CardScreen")
     def test_independent_road_and_boss_plans(self, cls):
         t = self.task

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from battle_plan import DEFAULT_PAIRS, Step, clean_skill as clean, display_name, names, skill_name, skill_partners
 
 ACTION_TIMEOUT = 120
+CAVALRY = ("魔界骑兵起动", "魔界骑兵启动")
 
 
 class BattleError(RuntimeError):
@@ -81,7 +82,8 @@ def skill_distance(target, title, alternatives):
 
 
 class BattlePlayer:
-    def __init__(self, task, finished=None, partners=None):
+    def __init__(self, task, finished=None, partners=None, *, background=False):
+        self.background = background
         self.partners = skill_partners(DEFAULT_PAIRS, {}) if partners is None else partners
         self.t = task
         self.finished = finished
@@ -109,7 +111,21 @@ class BattlePlayer:
     def menu(self):
         return "自动配置" in self.t.text_at(286, 26, 463, 87)
 
+    def background_window(self):
+        import win32gui
+        from ok import WindowsGraphicsCaptureMethod
+        capture = self.t.executor.method
+        if not isinstance(capture, WindowsGraphicsCaptureMethod):
+            raise BattleError("后台排轴需要 WGC 截图")
+        hwnd = capture.hwnd_window.hwnd
+        if not hwnd or not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd):
+            raise BattleError("后台排轴需要游戏窗口保持显示，请勿最小化")
+        return hwnd
+
     def focus(self):
+        if self.background:
+            self.background_window()
+            return
         window = self.t.executor.method.hwnd_window
         if not window.is_foreground():
             window.bring_to_front()
@@ -123,6 +139,19 @@ class BattlePlayer:
             self.t.log_info("游戏已回到前台，继续排轴")
 
     def key(self, key, delay=.36):
+        if self.background:
+            if isinstance(key, int) and 1 <= key <= 6:
+                self.click((106, 300, 492, 676, 838, 1000)[key - 1], 588)
+            elif key == "enter":
+                self.click(1174, 590)
+            elif key == "down":
+                self.background_window()
+                if not self.t.drag_vertical(830, 433, 298):
+                    raise BattleError("鼠标移动，后台技能栏滚动中断")
+            else:
+                raise BattleError(f"后台排轴不支持按键 {key}")
+            self.t.sleep(delay)
+            return
         # Unity 不响应 PostMessage，数字必须发虚拟键，不能输入 Unicode 文本。
         from pynput.keyboard import Controller, Key, KeyCode
         key = str(key)
@@ -131,6 +160,16 @@ class BattlePlayer:
         with Controller().pressed(code):
             self.t.sleep(.09)
         self.t.sleep(delay)
+
+    def click(self, x, y, *, pixels=False):
+        if self.background:
+            self.background_window()
+        else:
+            self.check_focus()
+        if pixels:
+            self.t.precise_click(x, y)
+        else:
+            self.t.tap(x, y)
 
     def select(self, slot):
         self.key(slot)
@@ -168,9 +207,8 @@ class BattlePlayer:
     def switch_skill(self, row, name):
         # 技能栏向左倾斜，切换按钮随可见行移动。
         point = ((1228, 198), (1206, 321), (1186, 445))[row]
-        self.check_focus()
         self.t.log_info(f"第 {row + 1} 行切换为「{name}」")
-        self.t.tap(*point)
+        self.click(*point)
         self.t.sleep(.35)
         target = clean(name)
 
@@ -217,33 +255,51 @@ class BattlePlayer:
             self.key("down", .28)
         raise BattleError(f"技能栏未唯一匹配「{name}」，识别标题：{sorted(seen)}")
 
+    def cavalry_count(self):
+        if "ALT" not in self.t.text_at(1120, 380, 1268, 500).upper():
+            return None
+        count = self.t.text_at(1150, 451, 1197, 495)
+        return int(count) if count in ("0", "1", "2", "3") else None
+
+    def cavalry(self):
+        # 战斗主界面的独立技能，点击即消耗次数，不能补点或按回车。
+        before = self.t.wait_until(lambda: self.ready() and self.cavalry_count(),
+                                   time_out=5, settle_time=0)
+        if not before:
+            raise BattleError("未确认魔界骑兵按钮或可用次数")
+        self.click(1172, 444)
+        seen = False
+
+        def complete():
+            nonlocal seen
+            if not seen:
+                seen = clean(self.t.text_at(460, 74, 820, 140)) in CAVALRY
+            return self.ready() and (seen or self.cavalry_count() == before - 1)
+
+        self.wait(complete, "未确认魔界骑兵释放，已停止以免重复消耗", 22)
+
     def choose(self, slot, role, name):
         self.t.log_info(f"{slot} 号位 {role} · {name}")
         if name in ("普攻", "通常攻击", "普通攻击", "指挥行动"):
             return
+        if clean(name) in CAVALRY:
+            return self.cavalry()
         self.select(slot)
         selected = self.ready
         retry = getattr(type(self.t), "retry_transition", None)
         if name == "鬼神化":
             self.wait(lambda: name in self.t.text_at(550, 18, 734, 92), "未找到顶部鬼神化")
-            self.check_focus()
-            self.t.tap(633, 54)
+            self.click(633, 54)
             if retry:
                 def press_special(_):
-                    self.check_focus()
-                    self.t.tap(633, 54)
+                    self.click(633, 54)
 
                 selected = retry(self.ready, lambda: self.menu() and name in self.t.text_at(550, 18, 734, 92),
                                  press_special)
-        elif clean(name) in ("魔界骑兵起动", "魔界骑兵启动"):
-            self.key("alt")
-            self.wait(self.menu, "特殊技能未进入确认状态")
-            self.key("enter")
         else:
             box = self.find_skill(name, role)
             def click_skill(item):
-                self.check_focus()
-                self.t.precise_click(item.x + item.width // 2, item.y + item.height // 2)
+                self.click(item.x + item.width // 2, item.y + item.height // 2, pixels=True)
 
             def same_skill():
                 if self.menu():
@@ -258,11 +314,20 @@ class BattlePlayer:
         self.wait(selected, f"未确认「{name}」选择完成", 22 if retry else 15)
 
     def overdrive(self, level):
-        self.key("o")
+        if self.background:
+            if level not in (1, 2, 3):
+                raise BattleError("超频等级无效")
+            self.click(1186, 58)
+        else:
+            self.key("o")
         if not self.await_action(lambda: "取消" in self.t.text_at(546, 591, 738, 673),
                                  "未出现超频等级选择"):
             return False
-        self.key(level)
+        if self.background:
+            self.t.wait_mouse_idle()
+            self.click((302, 640, 978)[level - 1], 360)
+        else:
+            self.key(level)
 
         def active():
             # 背景人物可能遮掉分母，切换裁剪边界重新检测。

@@ -23,6 +23,31 @@ def axis_with_od(after):
 
 
 class PlayerTests(unittest.TestCase):
+    def test_background_input(self):
+        task = Mock()
+        player = BattlePlayer(task, background=True)
+        player.background_window = Mock(return_value=123)
+        player.focus()
+        player.key(1)
+        player.key("enter")
+        player.click(200, 100, pixels=True)
+        self.assertEqual(task.tap.call_args_list, [call(106, 588), call(1174, 590)])
+        task.precise_click.assert_called_once_with(200, 100)
+        task.executor.method.hwnd_window.bring_to_front.assert_not_called()
+
+    def test_background_od_levels(self):
+        player = BattlePlayer(Mock(), background=True)
+        player.await_action = Mock(return_value=True)
+        player.click = Mock()
+        for level, x in enumerate((302, 640, 978), 1):
+            player.click.reset_mock()
+            self.assertTrue(player.overdrive(level))
+            self.assertEqual(player.click.call_args_list, [call(1186, 58), call(x, 360)])
+        player.await_action.return_value = False
+        player.click.reset_mock()
+        self.assertFalse(player.overdrive(1))
+        player.click.assert_called_once_with(1186, 58)
+
     def test_shared_skills_follow_visible_form(self):
         for index, (role, a, b) in enumerate(DEFAULT_PAIRS):
             pair = tuple(skill_name(role, key, {}) for key in (a, b))
@@ -74,7 +99,8 @@ class PlayerTests(unittest.TestCase):
         task.executor.method.hwnd_window.is_foreground.return_value = False
         task.wait_until.return_value = False
         player = BattlePlayer(task)
-        player.select = player.find_skill = Mock()
+        player.select = Mock()
+        player.find_skill = Mock(return_value=SimpleNamespace(x=400, y=158, width=60, height=20))
         with self.assertRaisesRegex(BattleError, "前台"):
             player.choose(1, "甲", "技能")
         task.precise_click.assert_not_called()
@@ -197,9 +223,32 @@ class PlayerTests(unittest.TestCase):
         self.task.text_at.return_value = "鬼神化"
         self.p.choose(3, "甲", "鬼神化")
         self.task.tap.assert_called_once_with(633, 54)
-        self.p.choose(2, "乙", "魔界骑兵起动！")
         self.p.choose(1, "丙", "指挥行动")
-        self.assertEqual(self.p.key.call_args_list, [call(3), call(2), call("alt"), call("enter")])
+        self.assertEqual(self.p.key.call_args_list, [call(3)])
+
+    def test_cavalry_direct_cast(self):
+        self.task.text_at.side_effect = ["Alt", "3", "魔界骑兵启动"]
+        self.p.choose(2, "乙", "魔界骑兵起动！")
+        self.task.tap.assert_called_once_with(1172, 444)
+        self.p.key.assert_not_called()
+
+    def test_background_cavalry_no_retry(self):
+        self.p.background = True
+        self.p.background_window = Mock()
+        self.task.text_at.side_effect = ["Alt", "2", "", "Alt", "1"]
+        self.p.choose(2, "乙", "魔界骑兵启动")
+        self.task.tap.assert_called_once_with(1172, 444)
+        self.task.tap.reset_mock()
+        self.task.text_at.side_effect = ["Alt", "1", "", "Alt", "1"]
+        with self.assertRaises(BattleError):
+            self.p.cavalry()
+        self.task.tap.assert_called_once_with(1172, 444)
+        self.task.tap.reset_mock()
+        self.task.text_at.side_effect = ["Alt", "0"]
+        with self.assertRaises(BattleError):
+            self.p.cavalry()
+        self.task.tap.assert_not_called()
+        self.p.key.assert_not_called()
 
     def test_early_reward_and_missing_skill_stop_inputs(self):
         self.p.finished = lambda: "战斗奖励"

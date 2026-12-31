@@ -572,6 +572,8 @@ class BattlePlanTab(QWidget):
             "○　○　●　○　…　从左数第 3 个圆点代表第 3 队。<br>"
             "请核对游戏内的角色和站位，助手不会自动配队。</p>"
             "<p><b>⑤ 在梦幻螺旋中使用</b><br>道中或 Boss 战斗选择「战斗方案」，再选方案名称。两段战斗共用一支队伍。</p>"
+            "<p><b>后台排轴（实验）</b><br>关闭 AUTO，停在「开始行动」界面再启动。请勿最小化或操作鼠标。"
+            "「魔界骑兵起动」支持后台释放。请保持右侧 Alt 图标和剩余次数可见，无法确认释放时不会重复点击。</p>"
             f"<p>{TARGET_HINT}</p>"
         )
         dialog = Dialog(self, "从排轴到出击", message, ok_text="知道了", width=580, scroll_message=True)
