@@ -538,13 +538,15 @@ class CardScreen:
                 return True
             reason = str(exc)
             key = "道中排轴异常处理" if road else "排轴异常处理"
-            if self.t.config[key] == "切换至 AUTO FULL":
-                self.t.log_info(f"排轴中断，尝试切换至 AUTO FULL：{reason}")
+            action = self.t.config[key]
+            if action == "切换至 AUTO FULL" or (road and action == "切换至 AUTO NORMAL"):
+                mode = action.removeprefix("切换至 ")
+                self.t.log_info(f"排轴中断，尝试切换至 {mode}：{reason}")
                 try:
-                    self.fallback_auto(player)
+                    self.fallback_auto(player, mode)
                     return False
                 except BattleError as error:
-                    reason += f"。未能切换 AUTO FULL，{error}"
+                    reason += f"。未能切换 {mode}，{error}"
             prefix = "梦幻螺旋道中" if road else "梦幻螺旋"
             message = f"{prefix}排轴中断，请手动接管\n{reason}"
             self.t.log_info(message)
@@ -568,7 +570,7 @@ class CardScreen:
         if not self.t.wait_until(ended, time_out=1800, settle_time=0):
             raise RuntimeError("等待道中战斗结算超时，停止任务")
 
-    def fallback_auto(self, player):
+    def fallback_auto(self, player, mode="AUTO FULL"):
         # 先退出技能栏或超频弹窗，避免把 AUTO 坐标点在其他界面上。
         if player.menu() or "取消" in self.t.text_at(546, 591, 738, 673):
             player.focus()
@@ -576,35 +578,42 @@ class CardScreen:
         player.wait(player.ready, "未返回战斗指令界面")
         if self.battle_auto_state() != "AUTOOFF":
             raise BattleError("未确认 AUTO OFF")
-        self.start_battle_auto()
+        self.start_battle_auto(mode)
         if self.battle_auto_state() != "AUTOON":
             raise BattleError("未确认 AUTO ON")
 
-    def start_battle_auto(self):
+    def start_battle_auto(self, mode="AUTO FULL"):
+        if mode == "AUTO NORMAL":
+            option, region, x = "NORMAL", (330, 17, 430, 66), 380
+        elif mode == "AUTO FULL":
+            option, region, x = "FULL", (456, 17, 542, 66), 494
+        else:
+            raise BattleError(f"未知自动战斗模式：{mode}")
+
         def state():
             auto = self.battle_auto_state()
             if auto == "AUTOON":
                 return "AUTOON"
-            if auto == "AUTOOFF" and self.text(456, 17, 542, 66) == "FULL":
-                return "FULL"
+            if auto == "AUTOOFF" and self.text(*region) == option:
+                return option
 
         # 入场动画期间按钮已可见，但点击可能尚未生效。每次重试前重新确认开关。
         for attempt in range(1, MAX_RECLICKS + 2):
             if self.battle_auto_state() != "AUTOOFF":
                 return
-            mode = state()
-            if mode is None:
+            visible = state()
+            if visible is None:
                 self.t.log_info(f"战斗 AUTO OFF，第 {attempt} 次尝试开启")
                 self.t.tap(250, 42)
-                mode = self.t.wait_for_screen(state, time_out=RETRY_INTERVAL, settle_time=0)
-            if mode == "FULL":
-                self.t.tap(494, 42)
+                visible = self.t.wait_for_screen(state, time_out=RETRY_INTERVAL, settle_time=0)
+            if visible == option:
+                self.t.tap(x, 42)
                 if not self.t.wait_for_screen(lambda: self.battle_auto_state() == "AUTOON",
                                               time_out=RETRY_INTERVAL, settle_time=0):
                     continue
-            elif mode != "AUTOON":
+            elif visible != "AUTOON":
                 continue
-            self.t.log_info("已开启普通战斗 AUTO")
+            self.t.log_info(f"已开启战斗 AUTO，目标模式 {option}")
             return
         raise BattleError(f"补点 {MAX_RECLICKS} 次后仍未确认战斗 AUTO 已开启")
 
@@ -1083,7 +1092,7 @@ class CardScreen:
                 if state == "道中排轴":
                     self.run_road_battle()
                 else:
-                    self.start_battle_auto()
+                    self.start_battle_auto(strategy.config.get("道中战斗", "AUTO FULL"))
                 strategy.consume_buffs()
                 continue
             if state == "岔路":

@@ -258,7 +258,7 @@ class PlayerTests(unittest.TestCase):
 
     @patch("dream_spiral_cards.BattlePlayer")
     def test_road_failure_waits_for_end_without_replaying(self, player):
-        for mode in ("通知并等待接管", "切换至 AUTO FULL"):
+        for mode in ("通知并等待接管", "切换至 AUTO FULL", "切换至 AUTO NORMAL"):
             with self.subTest(mode=mode):
                 task = Mock()
                 task.config = {"道中排轴异常处理": mode}
@@ -279,7 +279,7 @@ class PlayerTests(unittest.TestCase):
                     screen.fallback_auto.assert_not_called()
                     self.assertIn("道中", task.notification.call_args.args[0])
                 else:
-                    screen.fallback_auto.assert_called_once()
+                    screen.fallback_auto.assert_called_once_with(player.return_value, mode.removeprefix("切换至 "))
                     task.notification.assert_not_called()
 
     @patch("dream_spiral_cards.BattlePlayer")

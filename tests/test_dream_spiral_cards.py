@@ -374,6 +374,17 @@ class RetreatTests(unittest.TestCase):
 
 
 class RestStopTests(unittest.TestCase):
+    def test_road_normal_selects_left_option(self):
+        task = Mock()
+        screen = CardScreen(task)
+        strategy = Strategy({**OPTIONS, "道中战斗": "AUTO NORMAL"})
+        task.wait_for_screen.side_effect = ["开启战斗自动", "NORMAL", True, "结束"]
+        screen.battle_auto_state = Mock(return_value="AUTOOFF")
+        screen.text = Mock(return_value="")
+        self.assertTrue(screen.run(strategy, True))
+        screen.text.assert_called_once_with(330, 17, 430, 66)
+        self.assertEqual(task.tap.call_args_list, [call(250, 42), call(380, 42)])
+
     def test_auto_retries_ignored_click_then_selects_full(self):
         task = Mock()
         task.wait_for_screen.side_effect = lambda fn, **kw: fn()

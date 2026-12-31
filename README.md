@@ -69,6 +69,8 @@ ok-hbr 是给《炽焰天穹》国服 PC 端写的日常小助手，基于 [ok-s
 
 如果排轴中断，或最后一行执行完战斗还没结束，助手默认切换至 AUTO FULL。想自己接手，可以提前把「排轴异常处理」改为「通知并等待接管」。
 
+「道中战斗」可选择 AUTO FULL（默认）、AUTO NORMAL 或战斗方案，也适用于能量耗尽后的追加战斗。使用道中方案时，可在「道中排轴异常处理」中单独选择切换至 AUTO NORMAL。Boss 战斗设置独立生效。
+
 更多设置见[梦幻螺旋使用指南](https://github.com/HSLix/ok-hbr/blob/main/docs/user-guide.md#梦幻螺旋)。
 
 ## 遇到问题

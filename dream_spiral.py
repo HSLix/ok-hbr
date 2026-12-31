@@ -139,13 +139,14 @@ class DreamSpiralTask(LoginBonusMixin, TeamBattleTask):
         self.default_config.update({"道中战斗": "AUTO FULL", "道中战斗方案": NO_PLAN,
                                     "道中排轴异常处理": "切换至 AUTO FULL"})
         self.config_type["道中战斗"] = {
-            "options": ["AUTO FULL", "战斗方案"],
+            "options": ["AUTO FULL", "AUTO NORMAL", "战斗方案"],
             "sub_configs": {"战斗方案": ["道中战斗方案", "道中排轴异常处理"]}}
         self.config_type["道中战斗方案"] = {"options": [NO_PLAN, *plans]}
-        self.config_type["道中排轴异常处理"] = self.config_type["排轴异常处理"].copy()
+        self.config_type["道中排轴异常处理"] = {
+            "options": ["切换至 AUTO FULL", "切换至 AUTO NORMAL", "通知并等待接管"]}
         self.config_description["道中战斗"] = "普通战斗及能量耗尽后的追加战斗。每场从方案首行开始，休息后的 Boss 战单独设置。"
         self.config_description["道中战斗方案"] = "与 Boss 方案共用出击队伍，六名角色和初始站位须一致。"
-        self.config_description["道中排轴异常处理"] = self.config_description["排轴异常处理"]
+        self.config_description["道中排轴异常处理"] = "道中排轴中断或用完时生效。无法确认自动战斗开启时通知接管。"
         self.default_config.update({"岔路选择": ROAD_PRIORITY, "自动选卡": True, **OPTIONS})
         self.config_type["岔路选择"] = {"options": [ROAD_PRIORITY, "随机"]}
         self.config_type["自动选卡"] = {"sub_configs": {True: [*OPTIONS]}}

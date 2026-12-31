@@ -158,6 +158,9 @@ class DreamSpiralTests(unittest.TestCase):
     def test_road_default_and_missing_plan_before_deploy(self):
         t = self.task
         self.assertEqual(t.config["道中战斗"], "AUTO FULL")
+        self.assertIn("AUTO NORMAL", t.config_type["道中战斗"]["options"])
+        self.assertIn("切换至 AUTO NORMAL", t.config_type["道中排轴异常处理"]["options"])
+        self.assertNotIn("AUTO NORMAL", t.config_type["Boss 战斗"]["options"])
         self.assertEqual(t.config["道中排轴异常处理"], "切换至 AUTO FULL")
         t.config["道中战斗"] = "战斗方案"
         with self.assertRaisesRegex(ValueError, "道中战斗方案"):
