@@ -196,7 +196,7 @@ class DreamSpiralTests(unittest.TestCase):
     @patch("dream_spiral.CardScreen")
     def test_background_only_runs_current_battle(self, cls, player):
         t = self.task
-        t.config.update({"后台排轴（实验）": True, "道中战斗": "战斗方案", "Boss 战斗": "手动接管"})
+        t.config.update({"后台排轴": True, "道中战斗": "战斗方案", "Boss 战斗": "手动接管"})
         screen = cls.return_value
         with patch("dream_spiral.Library"), patch("dream_spiral.resolve_plans",
                 return_value=(1, [], {"道中战斗方案": "axis"})), patch("dream_spiral.compile_axis"):
