@@ -104,3 +104,5 @@ ok-hbr 免费提供，和游戏官方没有关联。如果你付费购买了这�
 助手靠识别游戏画面来操作，偶尔也会看走眼。游戏更新后，尤其是涉及体力石和入场券时，建议先在旁边看一轮。请自行了解并遵守游戏的使用规则。
 
 感谢 [ok-script](https://github.com/ok-oldking/ok-script) 提供窗口捕获、识别、操作和任务界面，感谢 [PyAppify](https://github.com/ok-oldking/pyappify) 提供 Windows 打包工具。
+
+特别感谢 [FuseFairy](https://github.com/FuseFairy/HBR-AxleTool-vue) 开发的排轴网站 [HBR Axle Tool](https://hbr-axletool.pages.dev/)，给战斗方案的排轴编辑带来了很多启发。以前见过不少这样的排轴图，这次才知道原来是用这个网站做的，在此补上一份迟来的敬意。
