@@ -70,6 +70,7 @@ config = {
         ["event_deadline", "EventDeadlineTask"],
         ["title_entry", "CloseGameTask"],
         ["daily_routine", "DailyRoutineTask"],
+        ["battle_task", "CurrentBattleTask"],
     ],
     "windows": {
         # B 站启动器与游戏本体同名，额外限定实测的 Unity 主窗口。

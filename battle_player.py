@@ -507,28 +507,39 @@ class BattlePlayer:
         confirmed = retry(active, self.od_panel, choose_level) if retry else active
         return self.await_action(confirmed, f"未确认 OD{level} 首回合")
 
-    def play(self, rounds):
+    def play(self, rounds, progress=None):
         """返回 False 表示已看到结算，无需再等待最后一次行动。"""
+        def report(index, message, slot=0, waiting=False):
+            if progress:
+                progress(index, message, slot, waiting)
+
         if not self.await_action(self.ready, "未找到开始行动"):
             return False
         self.focus()
         for index, row in enumerate(rounds):
             s = row.step
             self.t.log_info(f"排轴 {s.turn or '特殊行动'} {s.od_label}")
+            report(index, "准备行动")
             for src, dest in row.swaps:
+                report(index, f"换位 {src} → {dest}", dest)
                 self.select(src)
                 self.key(dest, .55)
                 self.wait(self.ready, f"换位 {src} → {dest} 未完成")
             for skill in row.skills:
+                report(index, f"第 {skill[0]} 位 · {skill[1]} · {skill[2]}", skill[0])
                 self.choose(*skill)
             if s.enter:
+                report(index, "正在开始行动")
                 self.wait(self.ready, "无法确认开始行动")
                 self.key("enter", .15)
             if s.start_od:
+                report(index, f"开启 OD{s.start_od}")
                 if not self.overdrive(s.start_od):
                     return False
             elif s.enter:
                 self.wait(lambda: not self.ready(), "开始行动未生效")
+                if index + 1 < len(rounds):
+                    report(index + 1, "等待下一回合", waiting=True)
                 self.t.sleep(1)
                 if index + 1 < len(rounds):
                     if not self.await_action(self.ready, "等待下一回合超时"):

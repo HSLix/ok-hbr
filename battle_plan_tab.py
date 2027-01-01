@@ -6,7 +6,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPainterPa
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem,
-    QListWidget, QListWidgetItem, QMenu, QStyle, QStyledItemDelegate, QTabWidget, QToolButton,
+    QInputDialog, QListWidget, QListWidgetItem, QMenu, QStyle, QStyledItemDelegate, QTabWidget, QToolButton,
     QVBoxLayout, QWidget, QWidgetAction,
 )
 
@@ -14,7 +14,8 @@ from battle_plan import (AxisImportError, DEFAULT_PAIRS, Library, NO_PLAN, PLAN_
                          read_jpg, skill_key, skill_name)
 
 
-AXLE_URL = "https://hbr-axletool.pages.dev/"
+from battle_editor import AXLE_URL, BattleEditor, runtime, save_jpg
+from battle_controls import BattleControls
 
 
 TEAM_ORDER = "按游戏队伍圆点从左往右数，最左边是第 1 队。"
@@ -43,6 +44,18 @@ def label(text=""):
 def button(text, callback):
     widget = QPushButton(text)
     widget.clicked.connect(lambda: callback())
+    return widget
+
+
+def split_button(title, primary, alternative, secondary):
+    widget = QToolButton()
+    widget.setText(title)
+    widget.setPopupMode(QToolButton.MenuButtonPopup)
+    widget.clicked.connect(lambda: primary())
+    menu = QMenu(widget)
+    menu.addAction(alternative, secondary)
+    widget.setMenu(menu)
+    widget.setMinimumHeight(31)
     return widget
 
 
@@ -546,7 +559,22 @@ class ActionDelegate(QStyledItemDelegate):
         rect = option.rect
         selected = option.state & QStyle.State_Selected
         painter.fillRect(rect, palette.base())
-        if selected:
+        table = self.parent()
+        active = getattr(table, "active", None)
+        start = index.row() == getattr(table.verticalHeader(), "start_row", -1)
+        if index.row() == getattr(table, "failed", None):
+            painter.fillRect(rect, QColor(210, 64, 44, 48))
+        elif active and active[0] == index.row():
+            painter.fillRect(rect, QColor(36, 146, 227, 85 if index.column() == active[1] else 35))
+        elif start:
+            painter.fillRect(rect, QColor(255, 175, 32, 48))
+        elif index.row() in getattr(table, "completed", ()):
+            painter.fillRect(rect, QColor(22, 169, 109, 18))
+        if start:
+            accent = QColor("#d88313")
+            painter.fillRect(rect.left(), rect.top(), rect.width(), 2, accent)
+            painter.fillRect(rect.left(), rect.bottom(), rect.width(), 1, accent)
+        elif selected:
             painter.fillRect(rect, QColor(40, 150, 235, 38))
             if index.column() == 0:
                 painter.fillRect(rect.left(), rect.top(), 3, rect.height(), QColor("#218cdf"))
@@ -624,7 +652,9 @@ class BattlePlanTab(QWidget):
                 border: 1px solid rgba(128,138,152,95);
             }
             #battlePlan QPushButton:hover {background: rgba(68,146,202,35)}
-            #battlePlan QPushButton#importAxis {background: #126ca2; color: white; font-weight: 600}
+            #battlePlan QToolButton#importAxis {border-radius:5px;background: #126ca2; color: white; font-weight: 600}
+            #battlePlan QToolButton#importAxis::menu-button {width:24px; border-left:1px solid #579bc3}
+            #battlePlan QToolButton#importAxis:hover {background:#187fb9}
             #battlePlan QTableWidget {border: none}
             #battlePlan QTableWidget::item {padding: 3px}
             #battlePlan #details, #battlePlan QListWidget {
@@ -648,14 +678,15 @@ class BattlePlanTab(QWidget):
         menu = QMenu(advanced)
         menu.addAction("技能映射管理", self.manage_skills)
         menu.addAction("共槽技能管理", self.manage_pairs)
+        menu.addSeparator()
+        self.website = menu.addAction("在浏览器打开排轴网站", self.open_website)
         advanced.setMenu(menu)
         header.addWidget(advanced)
-        self.website = button("打开排轴网站", self.open_website)
-        self.website.setToolTip(f"使用默认浏览器打开 {AXLE_URL}")
-        header.addWidget(self.website)
         root.addLayout(header)
         try:
             self.library = Library(directory)
+            self.drafts = Library(Path(directory) / "drafts")
+            self.browser = None
             self.form_filter = SpiralFormFilter(self)
             QApplication.instance().installEventFilter(self.form_filter)
         except (OSError, ValueError) as exc:
@@ -671,17 +702,13 @@ class BattlePlanTab(QWidget):
         heading = label("创建你的第一个战斗方案")
         heading.setStyleSheet("font-size: 19px; font-weight: 600")
         intro.addWidget(heading)
-        advice = label(BOSS_HINT)
-        advice.setWordWrap(True)
-        advice.setStyleSheet("font-weight: 600; background: rgba(224,157,39,32); border-left: 3px solid #d69227; padding: 8px")
-        intro.addWidget(advice)
-        intro.addWidget(label("①  打开排轴网站，选择角色和战斗服，安排每回合的行动。"))
-        intro.addWidget(label("②  导出单队 JPG 原图。截图或压缩图片可能丢失排轴数据。"))
-        intro.addWidget(label("③  把原图拖到这里，核对阵容并绑定游戏队伍。"))
-        first = button("已有 JPG 原图？点击导入新方案", lambda: self.browse(False))
-        first.setObjectName("importAxis")
-        first.setMinimumHeight(56)
+        intro.addWidget(label("在编辑器中安排站位和技能，再点击「同步至方案」生成草稿。"))
+        first = button("＋ 新建方案", lambda: self.web_edit(None))
+        first.setStyleSheet("background:#126ca2;color:white;font-weight:600")
+        first.setMinimumHeight(42)
         intro.addWidget(first)
+        intro.addWidget(button("从 JPG 导入", lambda: self.browse(False)))
+        intro.addWidget(label("也可以将排轴网站导出的 JPG 原图拖到这里。"))
         intro.addWidget(label(TARGET_HINT))
         intro.addStretch()
         root.addWidget(self.welcome, 1)
@@ -692,10 +719,17 @@ class BattlePlanTab(QWidget):
         columns.setContentsMargins(0, 0, 0, 0)
         sidebar = QVBoxLayout()
         columns.addLayout(sidebar)
-        add = button("＋ 导入新方案", lambda: self.browse(False))
+        add = split_button("＋ 新建方案", lambda: self.web_edit(None), "从 JPG 导入", lambda: self.browse(False))
         add.setObjectName("importAxis")
-        add.setToolTip("选择或拖入排轴 JPG 原图，新建独立方案")
+        add.setFixedWidth(174)
+        add.setToolTip("打开排轴编辑器，或点右侧箭头从 JPG 导入")
         sidebar.addWidget(add)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("搜索方案")
+        self.search.setClearButtonEnabled(True)
+        self.search.setFixedWidth(174)
+        self.search.textChanged.connect(self.filter_plans)
+        sidebar.addWidget(self.search)
         self.picker = QListWidget()
         self.plan_items = {}
         self.picker.setAccessibleName("我的方案")
@@ -759,11 +793,12 @@ class BattlePlanTab(QWidget):
         self.team_hint.setPopupMode(QToolButton.InstantPopup)
         fields.addWidget(self.team_hint)
         fields.addStretch(1)
-        self.replace = button("更新方案", lambda: self.browse(True))
-        self.replace.setToolTip("用新 JPG 更新当前排轴，保留名称、队伍和任务选择")
-        fields.addWidget(self.replace)
+        web = button("编辑", lambda: self.web_edit(self.current))
+        fields.addWidget(web)
         more = QPushButton("更多")
         actions = QMenu(more)
+        self.replace = actions.addAction("从 JPG 更新", lambda: self.browse(True))
+        self.export_original = actions.addAction("导出原始 JPG", self.export_jpg)
         self.copy = actions.addAction("创建副本", self.duplicate)
         self.remove = actions.addAction("删除方案", self.delete)
         more.setMenu(actions)
@@ -802,6 +837,15 @@ class BattlePlanTab(QWidget):
             self.members.append((icon, member))
         root.addWidget(self.roster)
 
+        self.draft_bar = QWidget()
+        bar = QHBoxLayout(self.draft_bar)
+        bar.setContentsMargins(4, 0, 0, 0)
+        bar.addWidget(label("● 未保存草稿"), 1)
+        bar.addWidget(button("放弃", self.discard))
+        save = split_button("保存", lambda: self.save_draft(False), "另存为新方案", lambda: self.save_draft(True))
+        save.setMinimumWidth(78)
+        bar.addWidget(save)
+        root.addWidget(self.draft_bar)
         self.tabs = QTabWidget()
         self.steps = table(["回合", "前排 · 左", "前排 · 中", "前排 · 右", "确认"])
         self.steps.setItemDelegate(ActionDelegate(self.steps))
@@ -826,16 +870,20 @@ class BattlePlanTab(QWidget):
         body.addWidget(self.skills)
         self.tabs.addTab(panel, "国服技能名")
         root.addWidget(self.tabs, 1)
-        self.open_plan(next(iter(self.library.plans), None))
+        self.edit_widgets = (edit, add, web, more, self.picker, self.search, self.skills, self.draft_bar, advanced)
+        self.controls = BattleControls(self)
+        root.addWidget(self.controls)
+        self.open_plan(next(iter(self.all_plans()), None))
 
     def guide(self):
         from ok.ui.qt.kit.dialogs import Dialog
 
         message = (
             f"<b>{BOSS_HINT}</b>"
+            "<p><b>网页编辑</b><br>点击「编辑」打开当前方案。同步后可试跑草稿，保存后其他任务才会使用新版本。</p>"
             "<p><b>① 制作排轴</b><br>打开排轴网站，选择单队阵容和战斗服，逐回合设置技能和换位。</p>"
             "<p><b>② 导出 JPG 原图</b><br>在 HBR Axle Tool 导出单队原图，请勿截图或压缩。已有原图可直接进入下一步。</p>"
-            "<p><b>③ 导入方案</b><br>拖入原图或点击「导入新方案」。修改已有排轴请点击「更新方案」。</p>"
+            "<p><b>③ 导入方案</b><br>拖入原图或点击「新建方案 → 从 JPG 导入」。更新请点「更多 → 从 JPG 更新」。</p>"
             f"<p><b>④ 绑定游戏队伍</b><br>{TEAM_ORDER}<br>"
             "○　○　●　○　…　从左数第 3 个圆点代表第 3 队。<br>"
             "请核对游戏内的角色和站位，助手不会自动配队。</p>"
@@ -867,18 +915,112 @@ class BattlePlanTab(QWidget):
         self.binding_info.setText(hint)
         self.team.setToolTip(hint)
         with QSignalBlocker(self.picker):
-            if self.plan_items.keys() != self.library.plans.keys():
+            if self.plan_items.keys() != self.all_plans().keys():
                 self.picker.clear()
                 self.plan_items.clear()
-                for name, plan in self.library.plans.items():
+                for name, plan in self.all_plans().items():
                     item = QListWidgetItem(f"{name}\n{TEAM_NAMES[plan['team']]}", self.picker)
                     item.setData(Qt.UserRole, name)
                     item.setToolTip(name)
                     self.plan_items[name] = item
+            for name, plan in self.all_plans().items():
+                prefix = "● " if name in self.drafts.plans else ""
+                self.plan_items[name].setText(f"{prefix}{name}\n{TEAM_NAMES[plan['team']]}")
+            self.filter_plans()
             if self.current:
                 item = self.plan_items[self.current]
-                item.setText(f"{self.current}\n{TEAM_NAMES[index]}")
                 self.picker.setCurrentItem(item)
+
+    def all_plans(self):
+        return self.library.plans | self.drafts.plans
+
+    def filter_plans(self):
+        query = self.search.text().strip().casefold()
+        for name, item in self.plan_items.items():
+            item.setHidden(query not in name.casefold())
+
+    def web_edit(self, name):
+        if self.browser:
+            if self.browser.name == name:
+                self.browser.showNormal()
+                self.browser.raise_()
+                self.browser.activateWindow()
+                return
+            if QMessageBox.question(self, "切换编辑方案", "未同步的网页修改将丢失。确定切换吗？") != QMessageBox.Yes:
+                return
+            self.browser.close()
+        environment = runtime(self)
+        if environment:
+            self.browser = BattleEditor(self, environment, name, self.raw if name else None)
+            self.browser.show()
+
+    def sync_draft(self, editor, raw):
+        if self.controls.task:
+            QMessageBox.warning(editor, "无法同步", "请在本次战斗执行结束后同步。")
+            return False
+        try:
+            axis = read_jpg(raw)
+            name = editor.name or self.unique(axis.title[:50] or "新方案")
+            team = self.all_plans().get(name, {}).get("team", 0)
+            previous = name if name in self.drafts.plans else None
+            self.drafts.save(previous, name, team, raw, self.drafts.overrides)
+        except (ValueError, OSError) as exc:
+            ImportErrorDialog(editor, "网页同步", exc).exec()
+            return False
+        editor.name = name
+        self.search.clear()
+        self.open_plan(name)
+        return True
+
+    def export_jpg(self):
+        try:
+            source = self.library if self.current in self.library.plans else self.drafts
+            save_jpg(self, source.load(self.current))
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "导出失败", str(exc))
+
+    def discard(self):
+        if QMessageBox.question(self, "放弃修改", "删除当前草稿并恢复已保存版本？") != QMessageBox.Yes:
+            return
+        try:
+            self.drafts.delete(self.current)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "放弃失败", str(exc))
+            return
+        if self.browser and self.browser.name == self.current:
+            self.browser.close()
+        self.open_plan(self.current if self.current in self.library.plans else next(iter(self.all_plans()), None))
+
+    def save_draft(self, copy):
+        source = self.current
+        name = source
+        if copy or source not in self.library.plans:
+            default = self.unique(source[:50] + " 副本") if copy else source
+            name, ok = QInputDialog.getText(self, "保存草稿", "方案名称", text=default)
+            name = name.strip()
+            if not ok:
+                return
+            if not name or len(name) > 60 or (name in self.all_plans() and (copy or name != source)):
+                QMessageBox.warning(self, "保存失败", "请输入不重复的方案名称，最多 60 字。")
+                return
+        try:
+            previous = name if name in self.library.plans else None
+            if previous and read_jpg(self.library.load(name)).team != self.axis.team:
+                if QMessageBox.question(self, "阵容已变化", "保存后请核对游戏队伍绑定。继续保存吗？") != QMessageBox.Yes:
+                    return
+            self.library.save(previous, name, self.team.currentIndex(), self.raw, self.library.overrides)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "保存失败", str(exc))
+            return
+        try:
+            self.drafts.delete(source)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "正式方案已保存", f"草稿未清理，请重新打开助手核对。{exc}")
+        if self.browser and self.browser.name == source:
+            self.browser.name = name
+            self.browser.setWindowTitle("排轴编辑器 · " + name)
+        self.update_tasks(None, name)
+        self.open_plan(name)
 
     def open_website(self):
         if not QDesktopServices.openUrl(QUrl(AXLE_URL)):
@@ -891,15 +1033,17 @@ class BattlePlanTab(QWidget):
         self.help_text.setVisible(True)
         self.title.setText(name or "")
         self.title.setCursorPosition(0)
-        self.team.setCurrentIndex(self.library.plans[name]["team"] if name else 0)
+        draft = name in self.drafts.plans
+        self.draft_bar.setVisible(draft)
+        self.team.setCurrentIndex(self.all_plans()[name]["team"] if name else 0)
         self.axis = self.raw = None
         self.refresh_binding()
         if name:
             try:
-                self.raw = self.library.load(name)
+                self.raw = (self.drafts if draft else self.library).load(name)
                 self.axis = read_jpg(self.raw)
             except (ValueError, OSError) as exc:
-                self.help_text.setText(f"读取失败，请点击「更新方案」重新选择 JPG 原图。{exc}")
+                self.help_text.setText(f"读取失败，请点击「更多 → 从 JPG 更新」重新选择 JPG 原图。{exc}")
         for w in (self.title, self.team, self.copy):
             w.setEnabled(bool(self.axis))
         for w in (self.remove, self.replace):
@@ -907,33 +1051,40 @@ class BattlePlanTab(QWidget):
         self.tabs.setCurrentIndex(0)
         self.roster.setVisible(bool(self.axis))
         self.tabs.setVisible(bool(self.axis))
+        self.export_original.setEnabled(bool(name))
         if not self.axis:
+            self.controls.reset()
             return
         warning = compatibility(self.axis)
         self.help_text.setVisible(any(m.form for s in self.axis.steps for m in s.moves))
         self.help_text.setStyleSheet("background: rgba(224,157,39,32); border-left: 3px solid #d69227; padding: 5px")
         self.help_text.setText(warning)
         self.summary.setToolTip(warning)
-        icons = portraits(self.raw)
-        for i, (role, style, _) in enumerate(self.axis.team):
-            icon, member = self.members[i]
-            if icons:
-                icon.setPixmap(icons[i])
-            else:
-                icon.setText(str(i+1))
-            name = display_name(role)
-            member.setText(short_name(name))
-            for w in (member, icon):
-                w.setToolTip(f"{name} · {style}")
+        self.icons = portraits(self.raw)
         keys = dict.fromkeys((role, skill_key(skill)) for role, skill in self.axis.skills)
         fill_skills(self.skills, keys, self.library)
         self.skill_count()
         self.preview()
+        self.controls.reset()
+
+    def show_roster(self, order):
+        icons = self.icons
+        for i, source in enumerate(order):
+            role, style, _ = self.axis.team[source]
+            icon, member = self.members[i]
+            if icons:
+                icon.setPixmap(icons[source])
+            else:
+                icon.setText(str(source+1))
+            name = display_name(role)
+            member.setText(short_name(name))
+            for w in (member, icon):
+                w.setToolTip(f"{name} · {style}")
 
     def unique(self, base):
         name = base
         i = 2
-        while name in self.library.plans or name == NO_PLAN:
+        while name in self.all_plans() or name == NO_PLAN:
             name = f"{base} ({i})"
             i += 1
         return name
@@ -1023,6 +1174,10 @@ class BattlePlanTab(QWidget):
             self.persist(self.title.text().strip())
 
     def persist(self, name, raw=None, create=False, team=None):
+        if name in self.drafts.plans:
+            QMessageBox.warning(self, "草稿尚未保存", "请先保存或放弃同名草稿。")
+            self.title.setText(self.current or "")
+            return False
         previous = None if create else self.current
         team = self.team.currentIndex() if team is None else team
         try:
@@ -1032,6 +1187,12 @@ class BattlePlanTab(QWidget):
             self.team.setCurrentIndex(self.library.plans[self.current]["team"] if self.current else 0)
             QMessageBox.warning(self, "自动保存失败", str(exc))
             return False
+        if previous and self.browser and self.browser.name == previous:
+            if raw is not None:
+                self.browser.close()
+            else:
+                self.browser.name = name
+                self.browser.setWindowTitle("排轴编辑器 · " + name)
         if previous != name:
             self.update_tasks(previous, name)
         if previous != name or raw is not None:
@@ -1109,8 +1270,10 @@ class BattlePlanTab(QWidget):
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, "无法删除", str(exc))
             return
+        if self.browser and self.browser.name == self.current:
+            self.browser.close()
         self.update_tasks(self.current, NO_PLAN)
-        self.open_plan(next(iter(self.library.plans), None))
+        self.open_plan(next(iter(self.all_plans()), None))
 
     def update_tasks(self, previous, name):
         # 框架的下拉控件会复制 options，已打开的任务表单也要刷新。

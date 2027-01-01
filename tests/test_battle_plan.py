@@ -197,12 +197,12 @@ class ImportTests(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         with TemporaryDirectory() as tmp, patch("battle_plan_tab.QDesktopServices") as desktop:
             w = BattlePlanTab(tmp)
-            w.website.click()
+            w.website.trigger()
             desktop.openUrl.assert_called_once()
             self.assertEqual(desktop.openUrl.call_args.args[0].toString(), "https://hbr-axletool.pages.dev/")
             desktop.openUrl.return_value = False
             with patch("battle_plan_tab.QMessageBox.warning") as warning:
-                w.website.click()
+                w.website.trigger()
                 warning.assert_called_once()
             w.close()
             app.processEvents()

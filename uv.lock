@@ -302,6 +302,7 @@ dependencies = [
     { name = "onnxruntime" },
     { name = "opencv-python-headless" },
     { name = "pillow" },
+    { name = "winrt-microsoft-web-webview2" },
     { name = "winrt-windows-data-xml-dom" },
     { name = "winrt-windows-ui-notifications" },
 ]
@@ -313,6 +314,7 @@ requires-dist = [
     { name = "onnxruntime", specifier = ">=1.32.0" },
     { name = "opencv-python-headless", specifier = ">=4.10,<5" },
     { name = "pillow", specifier = ">=13.0.0" },
+    { name = "winrt-microsoft-web-webview2", specifier = "==4!1.0.4443.33" },
     { name = "winrt-windows-data-xml-dom", specifier = ">=4!10.0.28000.3231" },
     { name = "winrt-windows-ui-notifications", specifier = ">=4!10.0.28000.3231" },
 ]
@@ -756,6 +758,31 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/59/31/d1636ba67ee9232a60033d90483e48686aa3856014e59110f29015f97bd2/websockets-17.4-cp312-cp312-win_amd64.whl", hash = "sha256:dde9cd67f18803949ebf96de8aba12b8ec5ee3115e34c75a2db85a3b0a6c20d5", size = 219561, upload-time = "2026-10-30T15:07:39.19Z" },
     { url = "https://files.pythonhosted.org/packages/b2/49/eed86bfb8863093a82cbaa52c9159be1ce2374d5ace6fe1f8e8031567e7d/websockets-17.4-pp312-pypy312_pp80-win_amd64.whl", hash = "sha256:829bcaa90be8737c132d9515d6a466e8528e3b3d050d3f3466f36ea94d3beb48", size = 306838, upload-time = "2026-10-30T15:10:32.954Z" },
     { url = "https://files.pythonhosted.org/packages/eb/27/9db924cb0dbf22eade78d98fbae77790f9bf6bc729e6ab29aef9d68e4156/websockets-17.4-py3-none-any.whl", hash = "sha256:c6bd2c9781915592b209160d0f017d4c7c82ad53075e6b0c24d2a89299e7f9e9", size = 212900, upload-time = "2026-10-30T15:10:34.482Z" },
+]
+
+[[package]]
+name = "winrt-microsoft-web-webview2"
+version = "4!1.0.4443.33"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "winrt-microsoft-web-webview2-dll" },
+    { name = "winrt-runtime" },
+    { name = "winrt-windows-foundation" },
+    { name = "winrt-windows-foundation-collections" },
+    { name = "winrt-windows-storage-streams" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/26/07/45b0df81509349117c63cf5b71a43a62fad1e87a4da76586a0d896c358ec/winrt_microsoft_web_webview2-4!1.0.4443.33.tar.gz", hash = "sha256:fd28e62c31b2624250557126cab2245834be5f9dbb1d2ce91d7080c87ee82f64", size = 76101, upload-time = "2026-12-26T16:06:04.004Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f2/54/0ccfc654d092a5996177b7a453162a920e697f5d66b23bd3acac3613a098/winrt_microsoft_web_webview2-4!1.0.4443.33-py3-none-any.whl", hash = "sha256:b767d7984582e2da340653127e2d41c4b1df03b8ad557a6fbe8b59080fe6ee1d", size = 79706, upload-time = "2026-12-26T16:05:50.533Z" },
+]
+
+[[package]]
+name = "winrt-microsoft-web-webview2-dll"
+version = "4!1.0.4443.33"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/78/9d/d73853f1afc5eaf467cc0cf032b3485feaa43c6db5f9e601edca07bfee99/winrt_microsoft_web_webview2_dll-4!1.0.4443.33.tar.gz", hash = "sha256:bf5505cf9ec9ccfad4ddd288a07d2c3256860f1d50255ad7ae49050287d13de7", size = 6567, upload-time = "2026-12-26T16:06:04.997Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/50/66/b40ca1c71a13a123ae8c65f862bffb4be3cbd580c458fe3af2e14f1b2427/winrt_microsoft_web_webview2_dll-4!1.0.4443.33-py3-none-win_amd64.whl", hash = "sha256:3b5b4dd2dd4f6f6bf1a6ac5c056756f04e5f078e69ae3ddb69696ee349305fff", size = 281348, upload-time = "2026-12-26T16:05:53.431Z" },
 ]
 
 [[package]]
