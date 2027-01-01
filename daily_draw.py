@@ -1,7 +1,5 @@
 """在普通扭蛋中查找每日免费单抽和十连。"""
 
-import re
-
 import numpy as np
 
 from daily_stamina import BattleTask
@@ -38,15 +36,11 @@ class DailyDrawTask(LotteryMixin, BattleTask):
         cancel = labels(315, 490, 630, 600)
         if cancel != ["取消"] or "扭蛋" not in prompt:
             return None
-        confirm = labels(650, 490, 955, 600)
-        choices = [f"{pending}连抽", f"抽取{pending}次"]
-        if pending == 1:
-            choices.append("单抽")
-        if (re.fullmatch(rf"是否使用0个晶石购买0GP[，,]并进行{pending}次扭蛋[？?]?", prompt)
-                and len(confirm) == 1 and confirm[0] in choices):
-            self.log_info(f"确认 0 晶石、0 GP，免费抽取 {pending} 次")
+        if "使用0个晶石" in prompt:
+            self.log_info(f"确认 0 晶石，准备免费抽取 {pending} 次")
             self.tap(800, 548)
             return "confirmed"
+        self.log_info(f"未识别到使用 0 个晶石，识别正文：{prompt!r}")
         self.tap(480, 548)
         return "cancelled"
 

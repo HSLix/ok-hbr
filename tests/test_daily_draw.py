@@ -42,9 +42,8 @@ class DailyDrawTests(unittest.TestCase):
             if count:
                 return {365: "还有1次免费", 399: "每日1次免费", 441: f"抽取{count}次"}[y]
         t.text_at = text
-        t.read = Mock(side_effect=[[SimpleNamespace(name=label)] for n, button in
-                                   [(1, "单抽"), (10, "10连抽")] * 2 for label in
-                                   (f"是否使用0个晶石购买0GP，并进行{n}次扭蛋？", "取消", button)])
+        t.read = Mock(side_effect=[[SimpleNamespace(name=label)] for n in [1, 10] * 2
+                                   for label in (f"是否使用0个晶石购买0GP，并进行{n}次扭蛋？", "取消")])
         t.run_task()
         self.assertEqual([c.args for c in t.tap.call_args_list],
                          [(808, 440), (800, 548), (866, 601), (866, 601),
@@ -53,19 +52,29 @@ class DailyDrawTests(unittest.TestCase):
                           (866, 601), (866, 601), (52, 52)])
         self.assertEqual(t.result.call_count, 4)
 
-    def test_paid_confirmation_cancelled(self):
-        self.task.read = Mock(side_effect=[[SimpleNamespace(name=label)] for label in (
-            "是否使用300个晶石购买300GP，并进行1次扭蛋？", "取消", "1连抽")])
-        self.assertEqual(self.task.confirm_draw(1), "cancelled")
-        self.task.tap.assert_called_once_with(480, 548)
+    def test_single_draw_ignores_button_border_noise(self):
+        self.task.lottery_labels = Mock(side_effect=[
+            ["是否使用0个晶石购买0GP，并进行1次扭蛋？"], ["取消"], ["C", "1连抽"]])
+        self.assertEqual(self.task.confirm_draw(1), "confirmed")
+        self.assertEqual(self.task.lottery_labels.call_count, 2)
+        self.task.tap.assert_called_once_with(800, 548)
 
-    def test_ten_requires_zero_cost_and_matching_count(self):
-        for gp, count in [(3000, 10), (0, 1)]:
-            self.task.tap.reset_mock()
-            self.task.read = Mock(side_effect=[[SimpleNamespace(name=label)] for label in (
-                f"是否使用0个晶石购买{gp}GP，并进行{count}次扭蛋？", "取消", "10连抽")])
-            self.assertEqual(self.task.confirm_draw(10), "cancelled")
-            self.task.tap.assert_called_once_with(480, 548)
+    def test_nonzero_or_missing_crystal_cost_cancelled(self):
+        for cost in ("10", "100", "300", ""):
+            with self.subTest(cost=cost):
+                self.task.tap.reset_mock()
+                self.task.lottery_labels = Mock(side_effect=[
+                    [f"是否使用{cost}个晶石购买0GP，并进行1次扭蛋？"], ["取消"]])
+                self.assertEqual(self.task.confirm_draw(1), "cancelled")
+                self.task.tap.assert_called_once_with(480, 548)
+
+    def test_zero_crystals_ignores_gp_and_count(self):
+        for prompt in ("是否使用0个晶石购买3000GP，并进行1次扭蛋？", "使用0个晶石进行扭蛋"):
+            with self.subTest(prompt=prompt):
+                self.task.tap.reset_mock()
+                self.task.lottery_labels = Mock(side_effect=[[prompt], ["取消"]])
+                self.assertEqual(self.task.confirm_draw(10), "confirmed")
+                self.task.tap.assert_called_once_with(800, 548)
 
     def test_animation_skip_is_not_a_result(self):
         self.task.sleep = Mock()

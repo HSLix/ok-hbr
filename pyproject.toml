@@ -1,6 +1,6 @@
 [project]
 name = "ok-hbr"
-version = "1.0.13"
+version = "1.0.14"
 description = "炽焰天穹 Windows 客户端的 ok-script 自动化项目"
 requires-python = ">=3.12,<3.13"
 dependencies = [
