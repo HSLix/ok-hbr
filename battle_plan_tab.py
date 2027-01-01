@@ -6,7 +6,8 @@ from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPainterPa
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem,
-    QListWidget, QListWidgetItem, QMenu, QTabWidget, QVBoxLayout, QWidget,
+    QListWidget, QListWidgetItem, QMenu, QStyle, QStyledItemDelegate, QTabWidget, QToolButton,
+    QVBoxLayout, QWidget, QWidgetAction,
 )
 
 from battle_plan import (AxisImportError, DEFAULT_PAIRS, Library, NO_PLAN, PLAN_DIR, default_skill, display_name, phase_preview,
@@ -512,6 +513,103 @@ class SpiralFormFilter(QObject):
         return False
 
 
+OD_COLORS = {
+    "OD1": ("#ffe6f1", "#a82261", "#ed569f"),
+    "OD2": ("#d6f8f0", "#07695c", "#19bd9b"),
+    "OD3": ("#fff2ba", "#805600", "#f1bb17"),
+}
+
+
+def short_name(name):
+    return name.replace("・", "·").split("·")[0].strip() if len(name) > 7 else name
+
+
+def turn_badge(step):
+    turn = step.turn.split()[-1] if step.turn else ""
+    od, _, bonus = step.od.partition("/Bonus")
+    if od:
+        detail = f"B{bonus}" if bonus else ("后置" if step.enter else "前置")
+        return od, " · ".join(filter(None, (turn, detail)))
+    if step.od_boundary:
+        return "普通回合", turn + " · 分界"
+    return turn or "特殊行动", ""
+
+
+class ActionDelegate(QStyledItemDelegate):
+    """Keep full text in the model for tooltips and accessibility."""
+
+    def paint(self, painter, option, index):
+        painter.save()
+        painter.setClipRect(option.rect)
+        painter.setRenderHint(QPainter.Antialiasing)
+        palette = option.palette
+        rect = option.rect
+        selected = option.state & QStyle.State_Selected
+        painter.fillRect(rect, palette.base())
+        if selected:
+            painter.fillRect(rect, QColor(40, 150, 235, 38))
+            if index.column() == 0:
+                painter.fillRect(rect.left(), rect.top(), 3, rect.height(), QColor("#218cdf"))
+        painter.fillRect(rect.left(), rect.bottom(), rect.width(), 1, QColor(128, 144, 160, 37))
+        area = rect.adjusted(10, 0, -6, 0)
+        font = option.font
+        font.setPixelSize(13)
+        painter.setFont(font)
+        muted = palette.text().color()
+        muted.setAlpha(170)
+        text = index.data()
+        if index.column() == 0:
+            badge, text = index.data(Qt.UserRole)
+            colors = OD_COLORS.get(badge)
+            bg, fg, dot = colors or (("#efeaff", "#7152af", None) if badge == "特殊行动"
+                                     else ("#edf3fa", "#496789", None))
+            width = painter.fontMetrics().horizontalAdvance(badge) + (32 if dot else 18)
+            pill = area.adjusted(0, 11, width - area.width(), -11)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(bg))
+            painter.drawRoundedRect(pill, 12 if dot else 6, 12 if dot else 6)
+            if dot:
+                painter.setBrush(QColor(dot))
+                painter.drawEllipse(pill.left()+9, pill.top()+8, 8, 8)
+                pill.adjust(13, 0, 0, 0)
+            painter.setPen(QColor(fg))
+            painter.drawText(pill, Qt.AlignCenter, badge)
+            area.setLeft(pill.right()+9)
+        elif index.column() == 4:
+            level = index.data(Qt.UserRole)
+            if level:
+                bg, fg, _ = OD_COLORS[f"OD{level}"]
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(bg))
+                painter.drawRoundedRect(rect.adjusted(4, 3, -4, -3), 6, 6)
+                painter.setPen(QColor(fg))
+            else:
+                painter.setPen(muted)
+            painter.drawText(rect, Qt.AlignCenter, "↵" if text == "Enter" else text)
+            painter.restore()
+            return
+        elif "\n" in text:
+            role, text, *notes = text.split("\n")
+            role = short_name(role)
+            if notes:
+                text = "⚠ " + text
+            painter.setPen(muted)
+            if area.width() < 175:
+                # Narrow windows keep the full column width for the skill.
+                painter.drawText(area.adjusted(0, 1, 0, -23), Qt.AlignVCenter,
+                                 painter.fontMetrics().elidedText(role, Qt.ElideRight, area.width()))
+                area.adjust(0, 19, 0, 0)
+            else:
+                painter.drawText(area, Qt.AlignVCenter, painter.fontMetrics().elidedText(role, Qt.ElideRight, 64))
+                area.adjust(70, 0, 0, 0)
+        font.setPixelSize(14)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(muted if text == "—" else palette.text().color())
+        painter.drawText(area, Qt.AlignVCenter, painter.fontMetrics().elidedText(text, Qt.ElideRight, area.width()))
+        painter.restore()
+
+
 class BattlePlanTab(QWidget):
     name = "战斗方案"
     icon = "gamepad"
@@ -529,7 +627,13 @@ class BattlePlanTab(QWidget):
             #battlePlan QPushButton#importAxis {background: #126ca2; color: white; font-weight: 600}
             #battlePlan QTableWidget {border: none}
             #battlePlan QTableWidget::item {padding: 3px}
-            #battlePlan QTabBar::tab {min-width: 105px; padding: 7px}
+            #battlePlan #details, #battlePlan QListWidget {
+                background: palette(base); border: 1px solid rgba(128,144,160,40); border-radius: 9px;
+            }
+            #battlePlan #planName {font-size: 18px; font-weight: 600; border-color: transparent; background: transparent}
+            #battlePlan #planName:focus {border-color: #388cc2}
+            #battlePlan QTabWidget::pane {border: none}
+            #battlePlan QTabBar::tab {background: transparent; border: none;min-width: 105px; padding: 7px}
             #battlePlan QTabBar::tab:selected {border-bottom: 2px solid #388cc2}
         """)
         root = QVBoxLayout(self)
@@ -595,18 +699,66 @@ class BattlePlanTab(QWidget):
         self.picker = QListWidget()
         self.plan_items = {}
         self.picker.setAccessibleName("我的方案")
-        self.picker.setFixedWidth(152)
-        self.picker.setStyleSheet("QListWidget::item {padding: 8px 4px}")
+        self.picker.setFixedWidth(174)
+        self.picker.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.picker.setStyleSheet("""
+            QListWidget::item {padding: 10px 8px; margin: 4px; border-left: 3px solid transparent}
+            QListWidget::item:selected {background: rgba(45,145,215,35); color: palette(text); border-left-color: #218cdf}
+        """)
         self.picker.currentItemChanged.connect(self.select_plan)
         sidebar.addWidget(self.picker)
-        root = QVBoxLayout()
-        columns.addLayout(root, 1)
+        details = QWidget()
+        details.setObjectName("details")
+        details.setAttribute(Qt.WA_StyledBackground)
+        columns.addWidget(details, 1)
+        root = QVBoxLayout(details)
+        root.setContentsMargins(10, 10, 10, 6)
         fields = QHBoxLayout()
         self.title = QLineEdit()
         self.title.setMaxLength(60)
         self.title.editingFinished.connect(self.rename)
-        fields.addWidget(label("方案名称"))
-        fields.addWidget(self.title, 1)
+        self.title.setObjectName("planName")
+        self.title.setAccessibleName("方案名称")
+        self.title.setToolTip("点击编辑方案名称")
+        self.title.textChanged.connect(lambda text: self.title.setMaximumWidth(
+            min(300, max(115, self.title.fontMetrics().horizontalAdvance(text) + 30))))
+        fields.addWidget(self.title, 2)
+        edit = button("\ue70f", self.title.setFocus)
+        edit.setStyleSheet("font-family: 'Segoe MDL2 Assets'; font-size: 14px")
+        edit.setAccessibleName("编辑方案名称")
+        edit.setToolTip("编辑方案名称")
+        edit.clicked.connect(self.title.selectAll)
+        fields.addWidget(edit)
+        fields.addSpacing(8)
+        fields.addWidget(label("游戏队伍"))
+        self.team = QComboBox()
+        self.team.setAccessibleName("游戏队伍绑定")
+        self.team.addItems(TEAM_NAMES)
+        self.team.activated.connect(lambda: self.persist(self.current))
+        fields.addWidget(self.team)
+        self.team_hint = QToolButton()
+        self.team_hint.setText("ⓘ")
+        self.team_hint.setAccessibleName("游戏队伍绑定说明")
+        self.team_hint.setCursor(Qt.PointingHandCursor)
+        self.team_hint.setFixedSize(28, 28)
+        self.team_hint.setStyleSheet("""
+            QToolButton {font-size: 17px; background: transparent; border: none; border-radius: 14px}
+            QToolButton:hover, QToolButton:focus, QToolButton:pressed {
+                color: #218cdf; background: rgba(33,140,223,25);
+            }
+            QToolButton::menu-indicator {image: none; width: 0px}
+        """)
+        popup = QMenu(self.team_hint)
+        popup.setStyleSheet("QMenu {background: palette(base); border: 1px solid rgba(128,144,160,85); border-radius: 8px}")
+        content = QWidgetAction(popup)
+        self.binding_info = label()
+        self.binding_info.setStyleSheet("padding: 12px; color: palette(text)")
+        content.setDefaultWidget(self.binding_info)
+        popup.addAction(content)
+        self.team_hint.setMenu(popup)
+        self.team_hint.setPopupMode(QToolButton.InstantPopup)
+        fields.addWidget(self.team_hint)
+        fields.addStretch(1)
         self.replace = button("更新方案", lambda: self.browse(True))
         self.replace.setToolTip("用新 JPG 更新当前排轴，保留名称、队伍和任务选择")
         fields.addWidget(self.replace)
@@ -618,52 +770,52 @@ class BattlePlanTab(QWidget):
         fields.addWidget(more)
         root.addLayout(fields)
 
-        card = QWidget()
-        card.setObjectName("binding")
-        card.setAttribute(Qt.WA_StyledBackground)
-        card.setStyleSheet("#binding {background: rgba(45,145,215,22); border: 1px solid rgba(45,145,215,95); border-radius: 8px}")
-        binding = QVBoxLayout(card)
-        row = QHBoxLayout()
-        heading = label("游戏队伍绑定")
-        heading.setStyleSheet("font-size: 16px; font-weight: 600")
-        row.addWidget(heading)
-        self.team = QComboBox()
-        self.team.setAccessibleName("游戏队伍绑定")
-        self.team.addItems(TEAM_NAMES)
-        self.team.activated.connect(lambda: self.persist(self.current))
-        row.addWidget(self.team)
-        row.addStretch()
-        row.addWidget(label("自动保存"))
-        binding.addLayout(row)
-        binding.addWidget(label(TEAM_ORDER))
-        self.team_hint = label()
-        self.team_hint.setWordWrap(True)
-        binding.addWidget(self.team_hint)
-        root.addWidget(card)
         self.help_text = label()
         self.help_text.setWordWrap(True)
         root.addWidget(self.help_text)
         self.roster = QWidget()
         lineup = QHBoxLayout(self.roster)
-        lineup.setContentsMargins(0, 4, 0, 4)
+        lineup.setContentsMargins(8, 9, 8, 6)
+        self.roster.setObjectName("roster")
+        self.roster.setAttribute(Qt.WA_StyledBackground)
+        self.roster.setStyleSheet("#roster {border-top: 1px solid rgba(128,144,160,42); border-bottom: 1px solid rgba(128,144,160,42)}")
         self.members = []
         for i in range(6):
+            if i == 3:
+                divider = QWidget()
+                divider.setFixedWidth(1)
+                divider.setStyleSheet("background: rgba(128,144,160,60)")
+                lineup.addWidget(divider)
+            if i in (0, 3):
+                position = label("前排" if i == 0 else "后排")
+                position.setStyleSheet("font-weight: 600")
+                lineup.addWidget(position)
             column = QVBoxLayout()
+            column.setSpacing(4)
             icon, member = label(), label()
-            icon.setFixedHeight(56)
+            icon.setFixedHeight(60)
+            member.setStyleSheet("font-weight: 600; font-size: 14px")
             for widget in (icon, member):
                 widget.setAlignment(Qt.AlignCenter)
                 column.addWidget(widget)
-            lineup.addLayout(column)
+            lineup.addLayout(column, 1)
             self.members.append((icon, member))
         root.addWidget(self.roster)
 
         self.tabs = QTabWidget()
         self.steps = table(["回合", "前排 · 左", "前排 · 中", "前排 · 右", "确认"])
-        self.steps.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        self.steps.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeToContents)
-        self.steps.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-        self.steps.horizontalHeader().sectionResized.connect(self.steps.resizeRowsToContents)
+        self.steps.setItemDelegate(ActionDelegate(self.steps))
+        self.steps.setAlternatingRowColors(False)
+        self.steps.setStyleSheet("QHeaderView::section {background: rgba(128,144,160,22); border: none; padding: 7px}")
+        header = self.steps.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.steps.horizontalHeaderItem(4).setTextAlignment(Qt.AlignCenter)
+        for col, width in ((0, 170), (4, 60)):
+            header.setSectionResizeMode(col, QHeaderView.Fixed)
+            header.resizeSection(col, width)
+        self.steps.verticalHeader().setDefaultSectionSize(46)
+        self.summary = label()
+        self.tabs.setCornerWidget(self.summary)
         self.tabs.addTab(self.steps, "行动预览")
         panel = QWidget()
         body = QVBoxLayout(panel)
@@ -710,7 +862,10 @@ class BattlePlanTab(QWidget):
     def refresh_binding(self):
         index = self.team.currentIndex()
         action = f"出击时切换到第 {index} 队" if index else "使用当前队伍，不切换"
-        self.team_hint.setText(action + "。请在游戏内按方案阵容和站位配队。")
+        hint = TEAM_ORDER + "\n" + action + "。请在游戏内按方案阵容和站位配队。"
+        self.team_hint.setToolTip(hint)
+        self.binding_info.setText(hint)
+        self.team.setToolTip(hint)
         with QSignalBlocker(self.picker):
             if self.plan_items.keys() != self.library.plans.keys():
                 self.picker.clear()
@@ -733,7 +888,9 @@ class BattlePlanTab(QWidget):
         self.current = name
         self.welcome.setVisible(not name)
         self.editor.setVisible(bool(name))
+        self.help_text.setVisible(True)
         self.title.setText(name or "")
+        self.title.setCursorPosition(0)
         self.team.setCurrentIndex(self.library.plans[name]["team"] if name else 0)
         self.axis = self.raw = None
         self.refresh_binding()
@@ -753,9 +910,10 @@ class BattlePlanTab(QWidget):
         if not self.axis:
             return
         warning = compatibility(self.axis)
-        self.help_text.setStyleSheet(
-            "background: rgba(224,157,39,32); border-left: 3px solid #d69227; padding: 5px" if warning else "")
-        self.help_text.setText(warning or TARGET_HINT)
+        self.help_text.setVisible(any(m.form for s in self.axis.steps for m in s.moves))
+        self.help_text.setStyleSheet("background: rgba(224,157,39,32); border-left: 3px solid #d69227; padding: 5px")
+        self.help_text.setText(warning)
+        self.summary.setToolTip(warning)
         icons = portraits(self.raw)
         for i, (role, style, _) in enumerate(self.axis.team):
             icon, member = self.members[i]
@@ -763,9 +921,10 @@ class BattlePlanTab(QWidget):
                 icon.setPixmap(icons[i])
             else:
                 icon.setText(str(i+1))
-            member.setText(display_name(role))
+            name = display_name(role)
+            member.setText(short_name(name))
             for w in (member, icon):
-                w.setToolTip(f"{role} · {style}")
+                w.setToolTip(f"{name} · {style}")
         keys = dict.fromkeys((role, skill_key(skill)) for role, skill in self.axis.skills)
         fill_skills(self.skills, keys, self.library)
         self.skill_count()
@@ -904,7 +1063,9 @@ class BattlePlanTab(QWidget):
 
     def preview(self):
         axis = self.axis
-        self.tabs.setTabText(0, f"行动预览   {len(axis.steps)} 行 · {sum(s.enter for s in axis.steps)} 次确认")
+        warning = "   ⚠" if self.summary.toolTip() else ""
+        self.summary.setText(f"{len(axis.steps)} 行 · {sum(s.enter for s in axis.steps)} 次确认{warning}  ")
+        self.steps.setColumnWidth(4, 90 if any(s.enter and s.start_od for s in axis.steps) else 60)
         self.steps.clearSpans()
         self.steps.setRowCount(len(axis.steps))
         for i, s in enumerate(axis.steps):
@@ -929,21 +1090,16 @@ class BattlePlanTab(QWidget):
             for j, text in enumerate((heading, *cells, confirm)):
                 item = QTableWidgetItem(text)
                 tip = f"{s.source}\n{text}" if s.source else text
-                if s.od_boundary:
-                    tint = self.steps.palette().highlight().color()
-                    tint.setAlpha(40)
-                    item.setBackground(tint)
-                    if j == 0:
-                        font = item.font()
-                        font.setBold(True)
-                        item.setFont(font)
+                if j == 0:
+                    item.setData(Qt.UserRole, turn_badge(s))
+                    if s.od_boundary:
                         tip = f"{heading}\n本块在此步之前开启的 OD 为前置，之后开启的为后置。追加回合不改变分界。"
+                elif j == 4 and s.enter and s.start_od:
+                    item.setData(Qt.UserRole, s.start_od)
                 item.setToolTip(tip)
-                item.setTextAlignment(Qt.AlignCenter)
                 self.steps.setItem(i, j, item)
             if s.start_od and not s.enter:
                 self.steps.setSpan(i, 1, 1, 3)
-        self.steps.resizeRowsToContents()
 
     def delete(self):
         if QMessageBox.question(self, "删除方案", f"删除「{self.current}」？原始下载文件和全局纠错将保留。") != QMessageBox.Yes:

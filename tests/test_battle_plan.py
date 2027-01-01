@@ -34,6 +34,18 @@ def jpg(other=False, reverse=False, no_exif=False, **changes):
 
 
 class ImportTests(unittest.TestCase):
+    def test_turn_badges(self):
+        from dataclasses import replace
+        from battle_plan_tab import turn_badge
+        start, bonus, special, extra = read_jpg(jpg()).steps
+        self.assertEqual(turn_badge(start), ("OD3", "T1 · 前置"))
+        self.assertEqual(turn_badge(bonus), ("OD3", "T1 · B1"))
+        self.assertEqual(turn_badge(special), ("特殊行动", ""))
+        self.assertEqual(turn_badge(extra), ("OD3", "追加回合 · B1"))
+        self.assertEqual(turn_badge(replace(start, od="OD1", enter=True, start_od=1)), ("OD1", "T1 · 后置"))
+        self.assertEqual(turn_badge(replace(bonus, turn="第 2 块 T5", od="OD2/Bonus2")), ("OD2", "T5 · B2"))
+        self.assertEqual(turn_badge(replace(bonus, od="", od_boundary=True)), ("普通回合", "T1 · 分界"))
+
     def test_ignore_target_only(self):
         from dataclasses import replace
         from battle_player import compile_axis
@@ -77,6 +89,10 @@ class ImportTests(unittest.TestCase):
             with patch.object(QDialog, "exec", confirm):
                 w.import_file(path, False)
                 self.assertIn("忽略目标", w.steps.item(1, 1).text())
+                self.assertIn("忽略", w.summary.toolTip())
+                self.assertTrue(w.help_text.isHidden())
+                self.assertIn(TEAM_ORDER, w.team.toolTip())
+                self.assertIn("第 3 队", w.team.toolTip())
                 self.assertIn("第 3 队", w.picker.currentItem().text())
                 path.write_bytes(jpg(other=True))
                 w.import_file(path, True)
