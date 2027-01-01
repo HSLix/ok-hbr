@@ -26,29 +26,32 @@ class DailyDrawTests(unittest.TestCase):
                       (708, 365): remaining, (844, 441): "抽取1次"}
             self.task.text_at = lambda x, y, *_: labels.get((x, y), "")
             self.assertEqual(self.task.free_draw(set()), expected)
-            self.assertIsNone(self.task.free_draw({1, 10}))
+            self.assertIsNone(self.task.free_draw({(808, 1), (808, 10)}))
 
-    def test_both_draws_in_one_run(self):
+    def test_retry_then_repeat_draw_types_across_pools(self):
         t = self.task
         t.require = Mock(return_value=Mock(x=1, y=1, width=2, height=2))
         t.precise_click = Mock()
         t.wait_for_screen = Mock(side_effect=lambda check, **kw: check())
         t.result = Mock(return_value=True)
         t.sleep = Mock()
-        t.card = Mock(side_effect=[np.zeros(1), np.ones(1) * 100])
-        pools = [{808: 1}, {944: 10}]
+        t.card = Mock(side_effect=[np.array([v]) for v in (0, 0, 100, 100, 200, 200, 200, 200)])
+        pools = [{808: 1}, {944: 10}, {808: 1, 1080: 10}]
         def text(x, y, *_):
-            count = pools[t.card.call_count // 2].get(x + (108 if y == 399 else 100))
+            count = pools[{0: 0, 3: 1, 5: 2}[t.card.call_count]].get(x + (108 if y == 399 else 100))
             if count:
                 return {365: "还有1次免费", 399: "每日1次免费", 441: f"抽取{count}次"}[y]
         t.text_at = text
         t.read = Mock(side_effect=[[SimpleNamespace(name=label)] for n, button in
-                                   [(1, "单抽"), (10, "10连抽")] for label in
+                                   [(1, "单抽"), (10, "10连抽")] * 2 for label in
                                    (f"是否使用0个晶石购买0GP，并进行{n}次扭蛋？", "取消", button)])
         t.run_task()
         self.assertEqual([c.args for c in t.tap.call_args_list],
-                         [(808, 440), (800, 548), (866, 601), (944, 440), (800, 548), (52, 52)])
-        self.assertEqual(t.result.call_count, 2)
+                         [(808, 440), (800, 548), (866, 601), (866, 601),
+                          (944, 440), (800, 548), (866, 601),
+                          (808, 440), (800, 548), (1080, 440), (800, 548),
+                          (866, 601), (866, 601), (52, 52)])
+        self.assertEqual(t.result.call_count, 4)
 
     def test_paid_confirmation_cancelled(self):
         self.task.read = Mock(side_effect=[[SimpleNamespace(name=label)] for label in (

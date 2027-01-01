@@ -12,7 +12,7 @@ class DailyDrawTask(LotteryMixin, BattleTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = "每日免费抽卡"
-        self.description = "从主页进入普通扭蛋，从左到右检查，免费单抽和十连各执行一次。"
+        self.description = "从主页进入普通扭蛋，从左到右检查，抽取各卡池可用的免费单抽和十连。"
 
     def entrance(self):
         return next((b for b in self.read(0, 615, 450, 710) if b.name == "扭蛋"), None)
@@ -29,7 +29,7 @@ class DailyDrawTask(LotteryMixin, BattleTask):
                 continue
             button = self.text_at(x - 100, 441, x + 100, 490)
             for count in (1, 10):
-                if count not in attempted and button == f"抽取{count}次":
+                if (x, count) not in attempted and button == f"抽取{count}次":
                     return x, count
 
     def confirm_draw(self, pending):
@@ -72,12 +72,14 @@ class DailyDrawTask(LotteryMixin, BattleTask):
         button = self.require(self.entrance, "未找到扭蛋入口")
         self.precise_click(button.x + button.width // 2, button.y + button.height // 2)
         self.require(self.in_lottery, "未进入普通扭蛋", 30)
-        attempted = set()
-        for index in range(1, 41):
+        index = 1
+        while True:
+            # 同一池内避免重复点击已取消或尚未刷新的按钮。
+            attempted = set()
             self.log_info(f"检查普通扭蛋第 {index} 个卡池")
             while draw := self.free_draw(attempted):
                 x, count = draw
-                attempted.add(count)
+                attempted.add((x, count))
                 self.tap(x, 440)
                 state = self.wait_for_screen(lambda: self.confirm_draw(count),
                                              time_out=12, settle_time=0)
@@ -90,19 +92,20 @@ class DailyDrawTask(LotteryMixin, BattleTask):
                 else:
                     self.log_info("无法确认免费抽卡，已取消")
                 self.require(self.in_lottery, "未返回普通扭蛋", 30)
-            if len(attempted) == 2:
-                break
 
-            # 当前卡片固定在中间。点击右邻卡片后，末尾的选中缩略图不再变化。
             before = self.card()
-            self.tap(866, 601)
-            self.sleep(0.85)
-            self.require(self.in_lottery, "未识别普通扭蛋")
-            if np.mean(np.abs(self.card() - before)) < 8:
-                self.log_info("已检查到最后一个卡池")
+            for attempt in (1, 2):
+                self.tap(866, 601)
+                self.sleep(0.85)
+                self.require(self.in_lottery, "未识别普通扭蛋")
+                diff = np.mean(np.abs(self.card() - before))
+                self.log_info(f"第 {attempt} 次切换卡池，缩略图差异 {diff:.2f}")
+                if diff >= 8:
+                    index += 1
+                    break
+            else:
+                self.log_info("连续两次切换无变化，已检查到最后一个卡池")
                 break
-        else:
-            self.log_info("达到卡池检查上限，结束检查")
         self.tap(52, 52)
         self.require(self.on_home, "未返回主页", 30)
 
