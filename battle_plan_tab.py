@@ -2,14 +2,14 @@
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QEvent, QObject, QSignalBlocker, QUrl
-from PySide6.QtGui import QDesktopServices, QImage, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem,
     QListWidget, QListWidgetItem, QMenu, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from battle_plan import (DEFAULT_PAIRS, Library, NO_PLAN, PLAN_DIR, default_skill, display_name,
+from battle_plan import (AxisImportError, DEFAULT_PAIRS, Library, NO_PLAN, PLAN_DIR, default_skill, display_name, phase_preview,
                          read_jpg, skill_key, skill_name)
 
 
@@ -55,6 +55,121 @@ def table(headers):
     widget.setAlternatingRowColors(True)
     widget.setShowGrid(False)
     return widget
+
+
+class ImportErrorDialog(QDialog):
+    def __init__(self, parent, path, error):
+        super().__init__(parent)
+        self.setObjectName("importError")
+        self.setWindowTitle("无法导入排轴")
+        dark = self.palette().window().color().lightness() < 128
+        red = "#ffaaaa" if dark else "#b42331"
+        self.error_fill = QColor("#432e32" if dark else "#fff1f1")
+        self.focus_fill = QColor("#613438" if dark else "#ffdcdc")
+        surface = "#292929" if dark else "#ffffff"
+        self.setStyleSheet(f"""
+            #importError {{ background: {'#202020' if dark else '#f5f6f8'} }}
+            #importError QLabel#heading {{font-size: 21px; font-weight: 600}}
+            #importError QLabel#count {{color: {red}; background: rgba(220,50,60,24);
+                padding: 4px 10px; border-radius: 10px; font-weight: 600}}
+            #importError QTableWidget {{background: {surface}; border: 1px solid rgba(128,138,152,60);
+                border-radius: 8px; outline: none; font-size: 13px}}
+            #importError QTableWidget::item {{padding: 6px 3px}}
+            #importError QHeaderView::section {{background: {surface}; border: none;
+                border-bottom: 1px solid rgba(128,138,152,65); padding: 10px 2px; font-weight: 600}}
+            #importError QTableWidget::item:selected {{background: {self.focus_fill.name()}; color: {red}}}
+            #importError QTableWidget#issues::item {{padding: 10px; border-bottom: 1px solid rgba(128,138,152,35); border-left: 3px solid transparent}}
+            #importError QTableWidget#issues::item:selected {{border-left: 3px solid {red}}}
+            #importError QPushButton {{padding: 5px 18px; border-radius: 5px; background: {surface};
+                border: 1px solid rgba(128,138,152,85)}}
+            #importError QPushButton:hover {{background: rgba(128,138,152,35)}}
+            #importError QPushButton#closeError {{background: #0067b8; color: white; min-width: 72px}}
+            #importError QPushButton#closeError:hover {{background: #1676c4}}
+        """)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(14)
+        header = QHBoxLayout()
+        title = label("无法导入排轴")
+        title.setObjectName("heading")
+        header.addWidget(title)
+        header.addStretch()
+        layout.addLayout(header)
+        info = label(Path(path).name)
+        info.setWordWrap(True)
+        layout.addWidget(info)
+        if isinstance(error, AxisImportError):
+            count = label(f"{len(error.errors)} 处问题")
+            count.setObjectName("count")
+            header.addWidget(count)
+            info.setText(f"{Path(path).name}  ·  点击问题定位红色行，在排轴网站修改后重新导出。")
+            panels = QHBoxLayout()
+            panels.setSpacing(16)
+            layout.addLayout(panels, 1)
+            self.rows = table(["原图位置", "阶段", "左", "中", "右"])
+            self.issues = table(["问题与修改建议"])
+            self.issues.setObjectName("issues")
+            for grid, stretch in ((self.rows, 2), (self.issues, 1)):
+                grid.setAlternatingRowColors(False)
+                grid.setSelectionMode(QAbstractItemView.SingleSelection)
+                grid.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+                grid.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+                grid.horizontalHeader().sectionResized.connect(grid.resizeRowsToContents)
+                panels.addWidget(grid, stretch)
+            self.rows.setSelectionMode(QAbstractItemView.NoSelection)
+            self.rows.setRowCount(len(error.rows))
+            self.issues.setRowCount(len(error.errors))
+            self.locations = []
+            for row, (where, phase) in enumerate(error.rows.items()):
+                reason = error.errors.get(where)
+                location = where.replace(" 第 ", "\n第 ")
+                for col, text in enumerate([location, *phase_preview(phase)]):
+                    item = QTableWidgetItem(text)
+                    item.setTextAlignment(Qt.AlignCenter)
+                    item.setToolTip(reason or text)
+                    if reason:
+                        item.setForeground(QColor(red))
+                        item.setBackground(self.error_fill)
+                    self.rows.setItem(row, col, item)
+                if reason:
+                    issue = QTableWidgetItem(f"{where}\n{reason}")
+                    issue.setToolTip(reason)
+                    self.issues.setItem(len(self.locations), 0, issue)
+                    self.locations.append(row)
+            self.issues.currentCellChanged.connect(self.locate)
+            self.issues.cellClicked.connect(self.locate)
+            self.rows.cellClicked.connect(self.show_issue)
+            self.issues.selectRow(0)
+            area = self.screen().availableGeometry()
+            self.resize(min(1120, int(area.width()*.93)), min(710, int(area.height()*.87)))
+        else:
+            message = label(str(error))
+            message.setWordWrap(True)
+            layout.addWidget(message)
+            self.setMinimumWidth(420)
+        footer = QHBoxLayout()
+        footer.addStretch()
+        footer.addWidget(button("打开排轴网站", lambda: QDesktopServices.openUrl(QUrl(AXLE_URL))))
+        close = button("关闭", self.reject)
+        close.setObjectName("closeError")
+        close.setDefault(True)
+        footer.addWidget(close)
+        layout.addLayout(footer)
+
+    def locate(self, index):
+        if index >= 0:
+            row = self.locations[index]
+            self.rows.setCurrentCell(row, 0)
+            for r in self.locations:
+                for col in range(self.rows.columnCount()):
+                    self.rows.item(r, col).setBackground(self.focus_fill if r == row else self.error_fill)
+            self.rows.scrollToItem(self.rows.item(row, 0), QAbstractItemView.PositionAtCenter)
+
+    def show_issue(self, row, col):
+        if row in self.locations:
+            index = self.locations.index(row)
+            self.issues.selectRow(index)
+            self.issues.scrollToItem(self.issues.item(index, 0))
 
 
 def portrait_centers(pixels):
@@ -685,7 +800,7 @@ class BattlePlanTab(QWidget):
             raw = Path(path).read_bytes()
             axis = read_jpg(raw)
         except (ValueError, OSError) as exc:
-            QMessageBox.warning(self, "无法导入", f"{exc}\n请选择排轴网站导出的 JPG 原图，避免截图或压缩。")
+            ImportErrorDialog(self, path, exc).exec()
             return
         dialog = QDialog(self)
         dialog.setWindowTitle("更新方案" if replace else "导入新方案")
@@ -808,10 +923,22 @@ class BattlePlanTab(QWidget):
                 cells[0] = f"前置超频 · O → {s.start_od}"
             elif s.start_od:
                 confirm = f"Enter → O\n后置 OD{s.start_od}"
-            for j, text in enumerate(("\n".join(filter(None, (s.turn, s.od_label))) or "特殊行动",
-                                      *cells, confirm)):
+            heading = "\n".join(filter(None, (s.turn, s.od_label))) or "特殊行动"
+            if s.od_boundary:
+                heading = f"{s.source}\n普通回合 · OD 分界"
+            for j, text in enumerate((heading, *cells, confirm)):
                 item = QTableWidgetItem(text)
-                item.setToolTip(text)
+                tip = f"{s.source}\n{text}" if s.source else text
+                if s.od_boundary:
+                    tint = self.steps.palette().highlight().color()
+                    tint.setAlpha(40)
+                    item.setBackground(tint)
+                    if j == 0:
+                        font = item.font()
+                        font.setBold(True)
+                        item.setFont(font)
+                        tip = f"{heading}\n本块在此步之前开启的 OD 为前置，之后开启的为后置。追加回合不改变分界。"
+                item.setToolTip(tip)
                 item.setTextAlignment(Qt.AlignCenter)
                 self.steps.setItem(i, j, item)
             if s.start_od and not s.enter:

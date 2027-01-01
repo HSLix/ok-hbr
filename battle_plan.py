@@ -2,7 +2,7 @@
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from io import BytesIO
 from pathlib import Path
@@ -88,11 +88,14 @@ class Step:
     moves: tuple[Move, ...]
     enter: bool
     start_od: int | None = None
+    source: str = ""
+    od_boundary: bool = False
 
     @property
     def od_label(self):
         if self.start_od:
-            return ("后置" if self.enter else "前置") + self.od
+            trigger = ("后置" if self.enter else "前置") + f"OD{self.start_od}"
+            return f"{self.od} · {trigger}" if "/Bonus" in self.od else trigger
         return self.od
 
 
@@ -116,6 +119,10 @@ def _text(value):
 
 
 def parse_axis(data):
+    if isinstance(data, dict) and "v" in data:
+        if data["v"] != 2:
+            raise ValueError("暂不支持此排轴版本")
+        return _parse_v2(data)
     if not isinstance(data, dict) or not all(k in data for k in ("char", "skills", "turns", "version")):
         raise ValueError("缺少 HBR Axle Tool 排轴字段")
     if str(data["version"]).split(".")[0] != "1":
@@ -172,6 +179,214 @@ def parse_axis(data):
     if not any(s.enter for s in steps):
         raise ValueError("没有可确认的回合行动")
     return Axis(_text(data.get("axleName")), tuple(team), tuple(steps))
+
+
+@cache
+def _v2_ids():
+    # Axle Tool char-data-BPD13_qb.js 的 ID → 原名，沿用 V1 的译名和用户纠正。
+    return json.loads(Path(__file__).with_name("battle_v2_ids.json").read_text("utf-8"))
+
+
+_EMPTY = Move("", "", "", None)
+_GHOST = "Command:STezuka:001:st0"
+
+
+def _v2_actions(phase, tab, roles):
+    ids = _v2_ids()
+    front, states = phase.get("front"), phase.get("states", [])
+    if phase.get("synchro"):
+        raise ValueError("暂不支持同步后卫行动")
+    if not isinstance(front, list) or len(front) != 3 or not all(isinstance(c, dict) for c in front):
+        raise ValueError("需要三个前排位置")
+    if not isinstance(states, list) or not all(isinstance(s, dict) for s in states):
+        raise ValueError("状态列表格式错误")
+    if not any(c.get("skillId") for c in front):
+        if any(s.get("stateId") == _GHOST for s in states):
+            raise ValueError("鬼神化不能单独占一回合，请在手冢使用技能的同一步勾选鬼神化")
+        if phase.get("type") == "od":
+            raise ValueError(f"{_text(phase.get('od'))} 没有行动，请将 OD 标在实际行动上，删除空行")
+        raise ValueError("没有前排技能，请填写行动或删除空行")
+    moves = []
+    for pos, cell in enumerate(front, 1):
+        style, skill = _text(cell.get("styleId")), _text(cell.get("skillId"))
+        target = _text(cell.get("target"))
+        if not style and not skill and not target and not cell.get("activeFormId"):
+            moves.append(_EMPTY)
+            continue
+        if style not in roles or str(cell.get("teamId")) != tab:
+            raise ValueError(f"{pos} 号位风格 {style} 与队伍不符")
+        role = roles[style]
+        if any(m.role == role for m in moves):
+            raise ValueError(f"{pos} 号位角色 {role} 重复")
+        if cell.get("activeFormId"):
+            raise ValueError(f"{pos} 号位暂不支持切换形态")
+        char = style.rsplit(":", 1)[0]
+        owner, _, code = skill.rpartition(":")
+        if not skill:
+            raise ValueError(f"{pos} 号位 {role} 缺少技能，普攻也需明确选择")
+        if skill not in ids or not (
+            owner in ("common:skill", "common:cmd")
+            or (owner == char and re.fullmatch(r"c\d+", code))
+            or (owner == style and re.fullmatch(r"(s|cmd)\d+", code))
+        ):
+            raise ValueError(f"{pos} 号位 {role} 的技能 ID 未知或不匹配：{skill}")
+        if target and target not in ENEMIES and target not in {s.rsplit(":", 1)[0] for s in roles}:
+            raise ValueError(f"{pos} 号位目标无法识别：{target}")
+        moves.append(Move(role, ids[skill], ENEMIES.get(target, ids.get(target, "")), None))
+
+    special = None
+    for state in states:
+        key = _text(state.get("stateId"))
+        if key != _GHOST:
+            raise ValueError(f"暂不支持状态 {ids.get(key, key)}")
+        style = _text(state.get("styleId"))
+        if special or str(state.get("teamId")) != tab or key != style + ":st0":
+            raise ValueError("鬼神化重复或所属角色、队伍错误")
+        slot = next((i for i, c in enumerate(front) if c.get("styleId") == style), None)
+        if slot is None:
+            raise ValueError("鬼神化需要手冢在本步前排使用技能")
+        activation = [_EMPTY] * 3
+        activation[slot] = Move(roles[style], "鬼神化", "", None)
+        special = Step("", "", tuple(activation), False)
+    return tuple(moves), special
+
+
+class AxisImportError(ValueError):
+    """保留原始阶段，错误预览不能用拆分过的执行步骤定位。"""
+
+    def __init__(self, rows, errors):
+        self.rows = rows
+        self.errors = errors
+        super().__init__("请在排轴网站修正以下问题后重新导出：\n" +
+                         "\n".join(f"{where}：{reason}" for where, reason in errors.items()))
+
+
+def phase_preview(phase):
+    """容忍损坏字段，仅供导入失败时只读展示。"""
+    if not isinstance(phase, dict):
+        return ["格式错误", "—", "—", "—"]
+    ids = _v2_ids()
+    kind = {"normal": "普通回合", "extra": "追加回合", "od": "超频"}.get(str(phase.get("type")), "未知")
+    od = phase.get("od")
+    labels = [str(od) if kind == "超频" and od else kind]
+    if kind == "追加回合" and od:
+        labels.append(str(od))
+    states = phase.get("states")
+    if isinstance(states, list):
+        for state in states:
+            if isinstance(state, dict):
+                key = str(state.get("stateId") or "")
+                labels.append(ids.get(key, key or "未知状态"))
+    front = phase.get("front")
+    cells = ["—"] * 3
+    if isinstance(front, list):
+        for i, cell in enumerate(front[:3]):
+            if not isinstance(cell, dict):
+                cells[i] = "格式错误"
+                continue
+            style, skill = str(cell.get("styleId") or ""), str(cell.get("skillId") or "")
+            if style or skill:
+                role = ids.get(style.rpartition(":")[0], style or "缺少角色")
+                skill_text = ids.get(skill, skill or "缺少技能")
+                cells[i] = display_name(role) + "\n" + skill_name(role, skill_text, {})
+    return ["\n".join(labels), *cells]
+
+
+def _v2_block(phases, tab, roles, label, errors, *, last):
+    # 分组只认 items 的边界。turnOverride 可重复，仅用于展示。
+    steps = []
+    normal = False
+    pending = active = ""
+    before = len(errors)
+    for index, phase in enumerate(phases, 1):
+        where = f"{label} 第 {index} 步"
+        try:
+            if not isinstance(phase, dict):
+                raise ValueError("行动格式错误")
+            moves, special = _v2_actions(phase, tab, roles)
+            # 前面的错误会使 OD 顺序失去依据，仍检查每一步自身的技能和状态。
+            if len(errors) != before:
+                continue
+            kind, od = phase.get("type"), _text(phase.get("od"))
+            if kind == "normal":
+                if od or normal:
+                    raise ValueError("每块最多一个普通回合，且普通回合不能带 OD 标记")
+                if pending:
+                    raise ValueError(f"普通回合前缺少 {pending}")
+                normal, active = True, ""
+            elif kind == "extra":
+                if not steps:
+                    raise ValueError("追加回合前缺少本块的行动")
+                if od and od != active:
+                    raise ValueError(f"追加回合的 {od} 与前面的 OD 阶段不一致")
+            elif kind == "od":
+                match = re.fullmatch(r"OD([123])/Bonus([123])", od)
+                if not match:
+                    raise ValueError(f"无法识别 {od}，仅支持 OD1～3 的 Bonus 阶段")
+                level, bonus = map(int, match.groups())
+                if bonus > level or (pending and pending != od) or (not pending and bonus != 1):
+                    expected = f"下一步应为 {pending}" if pending else "同一块内应从 Bonus1 开始"
+                    raise ValueError(f"OD 顺序错误，收到 {od}，{expected}")
+                if bonus == 1:
+                    if normal:
+                        # 后置必须在上一行动 Enter 后立即按 O，包括中间有追加回合的情况。
+                        steps[-1] = replace(steps[-1], start_od=level)
+                    else:
+                        steps.append(Step(label, f"OD{level}", (_EMPTY,) * 3, False, level, source=where))
+                active = od
+                pending = f"OD{level}/Bonus{bonus+1}" if bonus < level else ""
+            else:
+                raise ValueError(f"未知行动类型 {kind}")
+            if special:
+                steps.append(replace(special, source=where))
+            steps.append(Step("追加回合" if kind == "extra" else label, od, moves, True,
+                              source=where, od_boundary=kind == "normal"))
+        except ValueError as exc:
+            errors[where] = str(exc)
+    # 最后一块允许在战斗结束时提前收轴。
+    if pending and not last and len(errors) == before:
+        errors[where] = f"本块结束前缺少 {pending}，请将同一次 OD 放在同一块内"
+    return steps
+
+
+def _parse_v2(data):
+    teams, items = data.get("teams"), data.get("items")
+    if not isinstance(teams, dict) or len(teams) != 1:
+        raise ValueError("梦幻螺旋仅支持单队排轴")
+    tab, team = next(iter(teams.items()))
+    slots = team.get("slots") if isinstance(team, dict) else None
+    if not isinstance(slots, list) or len(slots) != 6:
+        raise ValueError("需要一支完整的六人队伍")
+    ids, roles, members = _v2_ids(), {}, []
+    for pos, slot in enumerate(slots, 1):
+        style = _text(slot.get("styleId")) if isinstance(slot, dict) else ""
+        char, _, sid = style.rpartition(":")
+        if style not in ids or char not in ids or not sid.isdigit():
+            raise ValueError(f"第 {pos} 位风格 ID 缺失或未知：{style}")
+        if ids[char] in roles.values():
+            raise ValueError(f"第 {pos} 位角色 {ids[char]} 重复")
+        roles[style] = ids[char]
+        members.append((ids[char], ids[style], sid))
+    if not isinstance(items, list) or not items:
+        raise ValueError("V2 排轴没有回合块")
+    errors, steps, rows = {}, [], {}
+    number = 0
+    for index, item in enumerate(items, 1):
+        if not isinstance(item, dict) or item.get("kind") != "turn":
+            raise ValueError(f"第 {index} 块不是行动回合，暂不支持换队")
+        override = item.get("turnOverride")
+        number = override if type(override) is int else number + 1
+        label = f"第 {index} 块 T{number}"
+        phases = item.get("phases")
+        if not isinstance(phases, list) or not phases:
+            errors[label] = "没有行动阶段"
+            rows[label] = None
+            continue
+        rows.update((f"{label} 第 {i} 步", phase) for i, phase in enumerate(phases, 1))
+        steps.extend(_v2_block(phases, str(tab), roles, label, errors, last=index == len(items)))
+    if errors:
+        raise AxisImportError(rows, errors)
+    return Axis(_text(data.get("name")), tuple(members), tuple(steps))
 
 
 def read_jpg(raw):
