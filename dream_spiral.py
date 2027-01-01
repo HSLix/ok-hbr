@@ -138,6 +138,8 @@ class DreamSpiralTask(LoginBonusMixin, TeamBattleTask):
         self.config_type["刷取次数"] = {"min": 1}
         self.config_description["刷取次数"] = "包含当前场的总场数。每次新出击使用所选资源的最高可用倍率。"
         self.config_type.update({"层数": {"options": list(FLOORS)}, "消耗源": {"options": list(SOURCES)}})
+        self.default_config["战败一次后立即停止"] = False
+        self.config_description["战败一次后立即停止"] = "战败计入刷取次数。开启后确认战败奖励即停止，关闭时继续剩余场次。"
         self.default_config["能量耗尽后再战5次"] = False
         self.config_description["能量耗尽后再战5次"] = "从「已将能量用尽」提示开始计数，第五战后停止探索并主动撤退。关闭时不再追加战斗，确认提示后停止探索并主动撤退。"
         self.default_config.update({"Boss 战斗": "手动接管", "战斗方案": NO_PLAN, "排轴异常处理": "切换至 AUTO FULL"})
@@ -495,16 +497,27 @@ class DreamSpiralTask(LoginBonusMixin, TeamBattleTask):
                 return "接管"
 
         mode = self.require(entry, "请从主页、战斗菜单、梦幻螺旋关卡选择、探索、岔路、休息目标地点、获取卡片、能量耗尽、战败奖励或战后提示界面启动")
-        if mode == "战败":
-            screen.finish_defeat()
-            return
-        if mode == "战后继续":
-            if not screen.finish_manual_battle():
-                return
-            mode = "接管"
         source = "体力" if source == "日常体力" else source
+        def continue_after_defeat():
+            if not screen.defeat_settled:
+                return False
+            if self.config.get("战败一次后立即停止", False):
+                self.log_info("已开启战败一次后立即停止，结束本批刷取")
+                return False
+            return True
+
         for index in range(count):
             self.log_info(f"梦幻螺旋第 {index+1}/{count} 场")
+            screen.defeat_settled = False
+            if index == 0 and mode in ("战败", "战后继续"):
+                if mode == "战败":
+                    screen.finish_defeat()
+                elif screen.finish_manual_battle():
+                    mode = "接管"
+                if mode != "接管":
+                    if continue_after_defeat():
+                        continue
+                    return
             takeover = index == 0 and mode == "接管"
             if not takeover:
                 self.energy_progress = None
@@ -520,4 +533,5 @@ class DreamSpiralTask(LoginBonusMixin, TeamBattleTask):
                     return
             completed = self.config["接管时已生效增益"].split("和") if takeover else []
             if not screen.run(Strategy(self.config, completed), takeover):
-                return
+                if not continue_after_defeat():
+                    return

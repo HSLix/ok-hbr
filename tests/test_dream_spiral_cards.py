@@ -18,7 +18,7 @@ class EnergyTests(unittest.TestCase):
         s.retreat_to_floors.assert_called_once()
         self.task.start_normal.assert_not_called()
 
-    def test_defeat_stops_batch_and_clears_progress(self):
+    def test_defeat_ends_round_and_clears_progress(self):
         s = self.screen
         self.task.energy_progress = 4
         s.text.side_effect = lambda *r: {(875, 362, 1025, 425): "战败惩罚",
@@ -26,6 +26,7 @@ class EnergyTests(unittest.TestCase):
         self.task.wait_for_screen.side_effect = lambda fn, **kw: fn()
         s.retreat_destination = Mock(return_value="战斗菜单")
         self.assertFalse(s.run(self.strategy, True))
+        self.assertTrue(s.defeat_settled)
         self.task.tap.assert_called_once_with(640, 600)
         self.assertIsNone(self.task.energy_progress)
 
@@ -213,6 +214,7 @@ class EnergyTests(unittest.TestCase):
             return state
 
         self.task.wait_for_screen.side_effect = wait
+        self.task.wait_until.side_effect = wait
         self.assertTrue(s.run(self.strategy, True))
         self.assertEqual(s.energy_battles, 5)
         self.assertEqual(s.dismiss_energy_notice.call_count, 6)
@@ -233,6 +235,13 @@ class EnergyTests(unittest.TestCase):
             call.choose_road("随机"), call.tap(462, 57)])
         s.retreat_to_floors.assert_called_once()
 
+    def test_held_card_list_titles(self):
+        for title in ("附加效果卡列表", "卡牌列表"):
+            self.screen.text.return_value = title
+            self.assertTrue(self.screen.listing())
+        self.screen.text.return_value = "持有卡片"
+        self.assertFalse(self.screen.listing())
+
     def test_boss_reward_then_choice_does_not_trigger_energy_handling(self):
         s = self.screen
         self.strategy.config["自动选卡"] = True
@@ -247,6 +256,8 @@ class EnergyTests(unittest.TestCase):
         events = iter(["Boss 战斗", None, "结束"])
         self.task.wait_for_screen.side_effect = lambda fn, **kw: next(events) or fn()
         self.assertTrue(s.run(self.strategy, False))
+        self.assertTrue(self.strategy.initialized)
+        self.assertEqual((self.strategy.active, self.strategy.reserve), ([], []))
         self.task.tap.assert_called_once_with(640, 360)
         s.pick.assert_called_once_with(self.strategy)
         s.begin_extra_battles.assert_not_called()
@@ -455,14 +466,19 @@ class RestStopTests(unittest.TestCase):
                 task = Mock()
                 task.require.side_effect = lambda fn, msg, *args: fn() or self.fail(msg)
                 task.wait_for_screen.side_effect = lambda fn, **kw: fn()
+                task.wait_until.side_effect = lambda fn, **kw: fn() or fn() or fn()
                 screen = CardScreen(task)
                 screen.road_rounds = ["道中"]
                 screen.defeat_visible = Mock(return_value=False)
                 screen.run_road_battle = Mock()
                 screen.finish_manual_battle = Mock(return_value=False)
-                screen.text = Mock(side_effect=["", "", "休息目标地点", "休息目标地点", "能量回复+5",
-                                                "", state, state, "AUTOOFF"])
+                title = "休息点" if state == "AUTOON" else "休息目标地点"
+                screen.text = Mock(side_effect=["", "", title, title, "能量回复+5",
+                                                "", "", "", state, "AUTOOFF"])
                 self.assertFalse(screen.run(Strategy(OPTIONS.copy()), True))
+                self.assertEqual(task.sleep.call_args_list.count(call(.1)), 2)
+                task.check_dialogs.assert_not_called()
+                self.assertEqual(screen.text.call_count, 9 + (state == "AUTOON"))
                 screen.finish_manual_battle.assert_called_once()
                 screen.run_road_battle.assert_not_called()
                 expected = [call(633, 257)]
@@ -487,6 +503,26 @@ class RestStopTests(unittest.TestCase):
                 screen.finish_manual_battle.assert_called_once()
                 screen.run_road_battle.assert_not_called()
                 self.assertEqual(task.tap.call_args_list, [] if auto == "AUTOON" else [call(494, 42)])
+
+    def test_rest_waits_for_title_and_option_together(self):
+        task = Mock()
+        task.wait_for_screen.side_effect = lambda fn, **kw: fn() or fn()
+        screen = CardScreen(task)
+        screen.rest_stop = Mock(side_effect=[False, True, True, False])
+        screen.text = Mock(side_effect=["", "能量回复+5"])
+        screen.recover_energy()
+        task.tap.assert_called_once_with(633, 257)
+        self.assertEqual(screen.text.call_count, 2)
+
+    def test_rest_missing_title_times_out_without_click(self):
+        task = Mock()
+        task.wait_for_screen.side_effect = lambda fn, **kw: fn()
+        screen = CardScreen(task)
+        screen.rest_stop = Mock(return_value=False)
+        with self.assertRaisesRegex(RuntimeError, "未确认休息目标地点"):
+            screen.recover_energy()
+        self.assertEqual(screen.rest_stop.call_count, 2)
+        task.tap.assert_not_called()
 
     def test_rest_retries_until_screen_changes(self):
         task = Mock()
@@ -526,7 +562,8 @@ class RestStopTests(unittest.TestCase):
 
     def test_wrong_rest_option_is_not_clicked(self):
         screen = CardScreen(Mock())
-        screen.text = Mock(side_effect=["休息目标地点", "DP全回复"])
+        screen.t.wait_for_screen.side_effect = lambda fn, **kw: fn()
+        screen.text = Mock(side_effect=["休息目标地点", "DP全回复"] * 2)
         with self.assertRaisesRegex(RuntimeError, "能量恢复"):
             screen.recover_energy()
         screen.t.tap.assert_not_called()
@@ -672,6 +709,10 @@ class StrategyTests(unittest.TestCase):
         s.acquired(self.base[1])
         self.assertEqual(s.action(self.crt), ("发动", weak))
         self.assertIsNone(s.action(weak))
+
+    def test_default_permanent_card_priorities(self):
+        self.assertEqual([self.s.priority(c) for c in self.base + [self.crt]], [60, 80, 90, 70])
+        self.assertEqual(self.s.best(self.base)[0], 2)
 
     def test_custom_priority_and_instant(self):
         s = self.s
@@ -828,7 +869,7 @@ class StrategyTests(unittest.TestCase):
         screen.pick(self.s)
         screen.open_list.assert_called_once_with(True)
         screen.inventory.assert_called_once()
-        self.assertEqual(self.s.active, self.base[:2])
+        self.assertEqual(self.s.active, [self.base[1], self.crt])
 
     def test_store_second_buff_then_activate_after_consumption(self):
         for first, second in ((self.morale, self.faith), (self.faith, self.morale)):

@@ -27,6 +27,23 @@ class ArtsBattleTest(unittest.TestCase):
         ArtsBattleTask.pause_auto(self.task)
         self.task.tap.assert_called_once_with(144, 43)
 
+    def test_pause_retries_past_six_ignored_clicks(self):
+        self.task.wait_until.side_effect = ["ON", False] * 8 + ["ON", True]
+        ArtsBattleTask.pause_auto(self.task)
+        self.assertEqual(self.task.tap.call_args_list, [call(144, 43)] * 9)
+
+    def test_pause_stops_if_auto_disappears(self):
+        self.task.wait_until.side_effect = ["ON", False, None]
+        with self.assertRaisesRegex(RuntimeError, "未确认 AUTO 暂停"):
+            ArtsBattleTask.pause_auto(self.task)
+        self.task.tap.assert_called_once_with(144, 43)
+
+    def test_pause_limits_retries(self):
+        self.task.wait_until.side_effect = ["ON", False] * 30
+        with self.assertRaisesRegex(RuntimeError, "未确认 AUTO 暂停"):
+            ArtsBattleTask.pause_auto(self.task)
+        self.assertEqual(self.task.tap.call_count, 30)
+
     def test_sync_failure_blocks_auto(self):
         self.task.auto_checked = False
         self.task.sync_auto_settings.side_effect = RuntimeError("无法核对")

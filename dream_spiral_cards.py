@@ -14,7 +14,7 @@ from battle_player import BattleError, BattlePlayer
 ROAD_PRIORITY = "优先光芒道路（黄金跳虫）"
 
 
-PRIORITIES = {"有色结晶": 90, "属性抗性": 80, "技能攻击力": 70, "暴击伤害": 60}
+PRIORITIES = {"属性抗性": 90, "技能攻击力": 80, "暴击伤害": 70, "有色结晶": 60}
 BUFFS = ("士气", "信念")
 OPTIONS = {
     "常驻卡满后直接弃置": True, "自动刷新": True, "获取士气": True, "获取信念": True,
@@ -229,6 +229,7 @@ class RepeatGuard:
 class CardScreen:
     def __init__(self, task):
         self.t = task
+        self.defeat_settled = False
         self.continue_guard = RepeatGuard()
         self.rounds = None
         self.road_rounds = None
@@ -277,8 +278,9 @@ class CardScreen:
 
     def finish_defeat(self):
         self.t.energy_progress = None
-        self.t.log_info("梦幻螺旋战败，确认奖励后停止刷取")
         self.finish_reward("战败")
+        self.defeat_settled = True
+        self.t.log_info("梦幻螺旋战败，已确认奖励")
         return False
 
     def floor_selection_visible(self):
@@ -424,7 +426,8 @@ class CardScreen:
         return self.text(534, 31, 659, 88) == "岔路"
 
     def rest_stop(self):
-        return "休息目标地点" in self.text(541, 31, 759, 89)
+        title = self.text(541, 31, 759, 89)
+        return "休息点" in title or "休息目标地点" in title
 
     def continue_prompt(self):
         if "战斗奖励" in self.text(40, 10, 220, 72) and (
@@ -479,12 +482,18 @@ class CardScreen:
         raise RuntimeError("战后继续提示持续出现，停止点击")
 
     def recover_energy(self):
+        def ready():
+            nonlocal at_rest
+            at_rest = self.rest_stop()
+            return at_rest and self.text(535, 219, 885, 295).startswith(("能量回复", "能量恢复"))
+
+        at_rest = False
         for attempt in range(1, MAX_RECLICKS + 2):
-            if not self.rest_stop():
-                if attempt > 1:
-                    return
-                raise RuntimeError("未确认休息目标地点")
-            if not self.text(535, 219, 885, 295).startswith(("能量回复", "能量恢复")):
+            if not ready() and not self.t.wait_for_screen(ready, time_out=RETRY_INTERVAL, settle_time=0):
+                if not at_rest:
+                    if attempt > 1:
+                        return
+                    raise RuntimeError("未确认休息目标地点")
                 raise RuntimeError("未确认休息目标地点的能量恢复选项")
             self.t.log_info(f"休息目标地点：能量恢复，第 {attempt} 次尝试")
             self.t.tap(633, 257)
@@ -497,9 +506,10 @@ class CardScreen:
         if state in ("AUTOON", "AUTOOFF"):
             return state
 
-    def stop_battle_auto(self):
+    def stop_battle_auto(self, state=None):
         # 战斗按钮位于左上角，不能用探索 AUTO 或右下角快捷键说明判定。
-        state = self.t.require(self.battle_auto_state, "未确认战斗 AUTO 状态")
+        if state is None:
+            state = self.t.require(self.battle_auto_state, "未确认战斗 AUTO 状态")
         if state == "AUTOON":
             self.t.tap(250, 42)
             self.wait_after_tap(lambda: self.battle_auto_state() == "AUTOOFF",
@@ -649,7 +659,8 @@ class CardScreen:
                        "选择道路后仍停留在岔路界面")
 
     def listing(self):
-        return "卡牌列表" in self.text(500, 50, 780, 115)
+        title = self.text(500, 50, 780, 115)
+        return "附加效果卡列表" in title or "卡牌列表" in title
 
     def image(self, *region):
         return self.t.viewport.crop(self.t.frame, *region)
@@ -979,6 +990,8 @@ class CardScreen:
                 raise RuntimeError("不能按指定战斗次数接管，请核实零能量探索状态")
             self.t.log_info(f"接管零能量探索，已完成 {completed_energy_battles}/5 战")
         # 仅在同一任务实例中保留未完成探索的计数。
+        if not takeover:
+            strategy.sync([], [])
         saved = self.t.energy_progress if takeover else None
         if type(saved) is int:
             completed_energy_battles = max(saved, completed_energy_battles or 0)
@@ -994,13 +1007,26 @@ class CardScreen:
             manage = auto_pick and not after_rest and ((takeover and not strategy.initialized)
                                                        or strategy.reserve_candidate() is not None)
             off_seen = False
+            boss_auto = None
+            fast_poll = after_rest and strategy.config.get("Boss 战斗") != "AUTO FULL"
+            if fast_poll:
+                started = monotonic()
+                next_check = started + 2
 
             def event():
-                nonlocal off_seen
+                nonlocal off_seen, boss_auto, next_check
                 previous_off, off_seen = off_seen, False
                 exploration = None
                 returned = False
                 auto = self.battle_auto_state()
+                if fast_poll and not auto:
+                    # 每次刷新先只读战斗 AUTO，定期检查弹窗与其他探索事件。
+                    if monotonic() < next_check:
+                        self.t.sleep(.1)
+                        return
+                    self.t.check_dialogs()
+                    auto = self.battle_auto_state()
+                    next_check = monotonic() + 2
                 if auto:
                     self.count_energy_battle()
                 elif self.defeat_visible():
@@ -1013,6 +1039,9 @@ class CardScreen:
                     if self.energy_battles >= 5 or not strategy.config.get("能量耗尽后再战5次", False):
                         return "停止探索"
                 if after_rest and auto:
+                    boss_auto = auto
+                    if fast_poll:
+                        self.t.log_info(f"休息后 {monotonic() - started:.2f} 秒首次识别战斗 {auto}")
                     return "Boss 战斗"
                 if auto and self.road_rounds:
                     return "道中排轴"
@@ -1048,9 +1077,10 @@ class CardScreen:
                         if returned or previous_off:
                             return "恢复探索"
                         off_seen = True
-                self.t.sleep(.6)
+                self.t.sleep(.1 if fast_poll else .6)
 
-            state = self.t.wait_for_screen(event, time_out=180, settle_time=0)
+            wait = self.t.wait_until if fast_poll else self.t.wait_for_screen
+            state = wait(event, time_out=180, settle_time=0)
             if state not in ("战斗奖励", "点击画面继续"):
                 self.continue_guard.reset()
             if not state:
@@ -1075,7 +1105,7 @@ class CardScreen:
                 if strategy.config.get("Boss 战斗") == "AUTO FULL":
                     self.start_battle_auto()
                 else:
-                    self.stop_battle_auto()
+                    self.stop_battle_auto(boss_auto)
                     if self.rounds:
                         self.play_plan(expect_victory=True)
                 if not self.finish_manual_battle():

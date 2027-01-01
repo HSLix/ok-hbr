@@ -567,6 +567,42 @@ class DreamSpiralTests(unittest.TestCase):
         self.assertIsNot(first.args[0], second.args[0])
 
     @patch("dream_spiral.CardScreen")
+    def test_defeat_counts_once_and_timeout_still_stops(self, cls):
+        t = self.task
+        self.assertFalse(t.config["战败一次后立即停止"])
+        t.config["刷取次数"] = 3
+        t.prepare_team = t.next_round = Mock(return_value=True)
+        screen = cls.return_value
+
+        def run(*args):
+            if screen.run.call_count == 1:
+                screen.defeat_settled = True
+            return False
+
+        screen.run.side_effect = run
+        t.run_task()
+        self.assertEqual(screen.run.call_count, 2)
+        screen.run.reset_mock()
+        t.config["战败一次后立即停止"] = True
+        t.run_task()
+        screen.run.assert_called_once()
+
+    @patch("dream_spiral.CardScreen")
+    def test_defeat_reward_takeover_counts_as_first(self, cls):
+        t = self.task
+        t.config["刷取次数"] = 2
+        t.on_home.return_value = False
+        screen = cls.return_value
+        screen.defeat_visible.return_value = True
+        screen.finish_defeat.side_effect = lambda: setattr(screen, "defeat_settled", True)
+        t.next_round = Mock(return_value=True)
+        t.run_task()
+        screen.finish_defeat.assert_called_once()
+        t.next_round.assert_called_once()
+        screen.run.assert_called_once()
+        self.assertFalse(screen.run.call_args.args[1])
+
+    @patch("dream_spiral.CardScreen")
     def test_timeout_never_starts_another_round(self, cls):
         t = self.task
         t.config["刷取次数"] = 3

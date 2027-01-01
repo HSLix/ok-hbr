@@ -245,14 +245,14 @@ class ArtsBattleTask(TeamBattleTask):
 
     def pause_auto(self):
         # 出牌动画可能吞掉点击。每次补点前重新确认是关卡选卡页且仍为 ON。
-        for _ in range(6):
-            state = self.wait_until(self.auto_state, time_out=90, settle_time=.2)
+        for _ in range(30):
+            state = self.wait_until(self.auto_state, time_out=90, settle_time=.1)
             if state == "OFF":
                 return
             if state != "ON":
                 break
             self.tap(144, 43)
-            if self.wait_until(lambda: self.auto_state() == "OFF", time_out=2, settle_time=.3):
+            if self.wait_until(lambda: self.auto_state() == "OFF", time_out=.6, settle_time=.1):
                 return
         raise RuntimeError("未确认 AUTO 暂停，无法检查设置")
 
