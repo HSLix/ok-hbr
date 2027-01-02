@@ -2,13 +2,15 @@
 import base64
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import monotonic
 
 from PySide6.QtCore import QTimer, QUrl, Qt, QSettings
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (QWidget, QMessageBox, QVBoxLayout, QHBoxLayout,
-                               QPushButton, QLabel, QFileDialog, QComboBox, QListView, QMenu, QSizePolicy)
+                               QPushButton, QLabel, QFileDialog, QComboBox, QListView, QMenu, QSizePolicy,
+                               QDialog, QDialogButtonBox)
 
 from battle_plan import atomic_write
 
@@ -113,6 +115,10 @@ class BattleEditor(QWidget):
         self.restore_language()
         self.language.activated.connect(lambda: self.start(self.change_language()))
         bar.addWidget(self.language)
+        self.unit = QPushButton("从游戏读取配队")
+        self.unit.setToolTip("覆盖网页当前队伍的风格、突破、转生、开花和支援")
+        self.unit.clicked.connect(self.read_unit)
+        bar.addWidget(self.unit)
         self.status = QLabel("正在启动 WebView2…")
         self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.status.setTextFormat(Qt.PlainText)
@@ -123,6 +129,7 @@ class BattleEditor(QWidget):
         more.setToolTip("更多")
         menu = QMenu(more)
         self.save = menu.addAction("保存 JPG", lambda: self.start(self.export(False)))
+        self.gallery = menu.addAction("更新风格图库", lambda: self.start(self.update_gallery()))
         menu.addAction("在浏览器中打开", tab.open_website)
         more.setMenu(menu)
         bar.addWidget(more)
@@ -132,13 +139,15 @@ class BattleEditor(QWidget):
         self.sync.clicked.connect(lambda: self.start(self.export(True)))
         bar.addWidget(self.sync)
         self.timer = QTimer(self)
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="battle-unit")
+        self.controls = (self.save, self.sync, self.refresh, self.language, self.unit, self.gallery)
         self.timer.timeout.connect(self.tick)
         self.raw = raw
         self.start(self.initialize(environment))
 
     def start(self, job):
         self.job = job
-        for b in (self.save, self.sync, self.refresh, self.language):
+        for b in self.controls:
             b.setEnabled(False)
         self.timer.start(30)
 
@@ -155,8 +164,72 @@ class BattleEditor(QWidget):
         self.status.setToolTip(self.status.text())
         self.job = None
         self.timer.stop()
-        for b in (self.save, self.sync, self.refresh, self.language):
+        for b in self.controls:
             b.setEnabled(self.view is not None)
+
+    def read_unit(self):
+        from battle_unit import EXAMPLE
+        if not self.settings.value("unitHintSeen", False, type=bool):
+            dialog = QDialog(self)
+            dialog.setWindowTitle("从游戏读取配队")
+            layout = QVBoxLayout(dialog)
+            layout.addWidget(QLabel("请在游戏中打开下图所示的「队伍」页面，显示完整六人并保持窗口未最小化。"))
+            picture = QLabel()
+            picture.setPixmap(QPixmap(str(EXAMPLE)).scaledToWidth(
+                min(760, int(self.screen().availableGeometry().height() * 1.05)), Qt.SmoothTransformation))
+            layout.addWidget(picture)
+            layout.addWidget(QLabel("将覆盖网页当前队伍的风格、站位、突破、转生、开花和支援。\n"
+                                    "每个头像取最相似的风格，请核对结果。涉及清除排轴内容时会再次确认。"))
+            buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            buttons.button(QDialogButtonBox.Ok).setText("读取并覆盖")
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            layout.addWidget(buttons)
+            accepted = dialog.exec()
+            dialog.deleteLater()
+            if not accepted:
+                return
+            self.settings.setValue("unitHintSeen", True)
+        self.start(self.import_unit())
+
+    def background(self, func, *args):
+        future = self.worker.submit(func, *args)
+        while not future.done():
+            yield
+        return future.result()
+
+    def update_gallery(self):
+        from battle_gallery import update_gallery
+        self.status.setText("正在从 GitHub 更新风格图库…")
+        count = yield from self.background(update_gallery)
+        self.status.setText(f"图库已更新，共 {count} 个风格")
+
+    def team_call(self, *args):
+        script = Path(__file__).with_name("battle_team.js").read_text("utf-8")
+        result = yield from self.js(f"({script})(...{json.dumps(args)})")
+        if not result or result.get("error"):
+            raise RuntimeError((result or {}).get("error", "网页配队接口不可用"))
+        return result
+
+    def import_unit(self):
+        from battle_unit import capture_unit
+        team = (yield from self.team_call())["id"]
+        self.status.setText(f"正在识别游戏配队，准备写入第 {team} 队…")
+        slots = yield from self.background(capture_unit, self.tab.executor)
+        result = yield from self.team_call(slots, team, False)
+        if impact := result.get("impact"):
+            self.timer.stop()
+            answer = QMessageBox.warning(
+                self, "确认清除离队角色的排轴内容",
+                f"覆盖第 {team} 队将清除 {impact['actions']} 个行动位、{impact['states']} 个状态"
+                f"和 {impact['targets']} 个失效目标。是否继续？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            self.timer.start()
+            if answer != QMessageBox.Yes:
+                self.status.setText("已取消，网页配队未修改")
+                return
+            yield from self.team_call(slots, team, True)
+        self.status.setText(f"已读取第 {team} 队，请核对风格、突破、转生和支援")
 
     def wait(self, predicate, message, seconds=30):
         deadline = monotonic() + seconds
@@ -356,6 +429,7 @@ class BattleEditor(QWidget):
 
     def closeEvent(self, event):
         self.timer.stop()
+        self.worker.shutdown(wait=False, cancel_futures=True)
         if self.job:
             self.job.close()
         if self.controller:
