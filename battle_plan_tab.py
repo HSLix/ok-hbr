@@ -906,7 +906,9 @@ class BattlePlanTab(QWidget):
             "请核对游戏内的角色和站位，助手不会自动配队。</p>"
             "<p><b>⑤ 在梦幻螺旋中使用</b><br>道中或 Boss 战斗选择「战斗方案」，再选方案名称。两段战斗共用一支队伍。</p>"
             "<p><b>后台排轴</b><br>需要 WGC，仅接管当前战斗。关闭 AUTO，停在「开始行动」界面再启动。请勿最小化或操作鼠标。"
-            "「魔界骑兵起动」支持后台释放。请保持右侧 Alt 图标和剩余次数可见，无法确认释放时不会重复点击。</p>"
+            "在网页行动中勾选「魔界骑兵启动」，助手会单独点击右侧 Alt 图标，支持后台释放。"
+            "请保持图标和剩余次数可见，无法确认释放时不会重复点击。"
+            "鬼神化和魔界骑兵启动均在本步普通行动前执行，每次确认成功后等待 3 秒。</p>"
             f"<p>{TARGET_HINT}</p>"
         )
         dialog = Dialog(self, "从排轴到出击", message, ok_text="知道了", width=580, scroll_message=True)
@@ -1269,7 +1271,9 @@ class BattlePlanTab(QWidget):
                     text += "\n不支持切换形态，方案无法执行。"
                 cells.append(text)
             confirm = "Enter" if s.enter else "—"
-            if s.start_od and not s.enter:
+            if s.cavalry:
+                cells[0] = "魔界骑兵启动 · Alt"
+            elif s.start_od and not s.enter:
                 cells[0] = f"前置超频 · O → {s.start_od}"
             elif s.start_od:
                 confirm = f"Enter → O\n后置 OD{s.start_od}"
@@ -1293,7 +1297,7 @@ class BattlePlanTab(QWidget):
                     item.setData(Qt.UserRole, s.start_od)
                 item.setToolTip(tip)
                 self.steps.setItem(i, j, item)
-            if s.start_od and not s.enter:
+            if s.cavalry or (s.start_od and not s.enter):
                 self.steps.setSpan(i, 1, 1, 3)
 
     def delete(self):

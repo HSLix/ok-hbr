@@ -90,6 +90,7 @@ class Step:
     start_od: int | None = None
     source: str = ""
     od_boundary: bool = False
+    cavalry: bool = False
 
     @property
     def od_label(self):
@@ -189,6 +190,7 @@ def _v2_ids():
 
 _EMPTY = Move("", "", "", None)
 _GHOST = "Command:STezuka:001:st0"
+_CAVALRY = "31C:Ivar_Bon_Yamawaki:008:st0"
 
 
 def _v2_actions(phase, tab, roles):
@@ -234,21 +236,27 @@ def _v2_actions(phase, tab, roles):
             raise ValueError(f"{pos} 号位目标无法识别：{target}")
         moves.append(Move(role, ids[skill], ENEMIES.get(target, ids.get(target, "")), None))
 
-    special = None
+    specials = []
+    seen = set()
     for state in states:
         key = _text(state.get("stateId"))
-        if key != _GHOST:
+        if key not in (_GHOST, _CAVALRY):
             raise ValueError(f"暂不支持状态 {ids.get(key, key)}")
         style = _text(state.get("styleId"))
-        if special or str(state.get("teamId")) != tab or key != style + ":st0":
-            raise ValueError("鬼神化重复或所属角色、队伍错误")
+        if key in seen or str(state.get("teamId")) != tab or key != style + ":st0" or style not in roles:
+            raise ValueError(f"{ids[key]}重复或所属角色、队伍错误")
+        seen.add(key)
+        if key == _CAVALRY:
+            # 右侧 Alt 独立释放，山胁无需占用本步前排位置。
+            specials.append(Step("", "", (_EMPTY,) * 3, False, cavalry=True))
+            continue
         slot = next((i for i, c in enumerate(front) if c.get("styleId") == style), None)
         if slot is None:
             raise ValueError("鬼神化需要手冢在本步前排使用技能")
         activation = [_EMPTY] * 3
         activation[slot] = Move(roles[style], "鬼神化", "", None)
-        special = Step("", "", tuple(activation), False)
-    return tuple(moves), special
+        specials.append(Step("", "", tuple(activation), False))
+    return tuple(moves), specials
 
 
 class AxisImportError(ValueError):
@@ -303,7 +311,7 @@ def _v2_block(phases, tab, roles, label, errors, *, last):
         try:
             if not isinstance(phase, dict):
                 raise ValueError("行动格式错误")
-            moves, special = _v2_actions(phase, tab, roles)
+            moves, specials = _v2_actions(phase, tab, roles)
             # 前面的错误会使 OD 顺序失去依据，仍检查每一步自身的技能和状态。
             if len(errors) != before:
                 continue
@@ -337,8 +345,7 @@ def _v2_block(phases, tab, roles, label, errors, *, last):
                 pending = f"OD{level}/Bonus{bonus+1}" if bonus < level else ""
             else:
                 raise ValueError(f"未知行动类型 {kind}")
-            if special:
-                steps.append(replace(special, source=where))
+            steps.extend(replace(special, source=where) for special in specials)
             steps.append(Step("追加回合" if kind == "extra" else label, od, moves, True,
                               source=where, od_boundary=kind == "normal"))
         except ValueError as exc:

@@ -344,6 +344,7 @@ class PlayerTests(unittest.TestCase):
         self.task.text_at.return_value = "鬼神化"
         self.p.choose(3, "甲", "鬼神化")
         self.task.tap.assert_called_once_with(633, 54)
+        self.task.sleep.assert_called_with(3)
         self.p.choose(1, "丙", "指挥行动")
         self.assertEqual(self.p.key.call_args_list, [call(3)])
 
@@ -351,6 +352,7 @@ class PlayerTests(unittest.TestCase):
         self.task.text_at.side_effect = ["Alt", "3", "魔界骑兵启动"]
         self.p.choose(2, "乙", "魔界骑兵起动！")
         self.task.tap.assert_called_once_with(1172, 444)
+        self.task.sleep.assert_called_once_with(3)
         self.p.key.assert_not_called()
 
     def test_background_cavalry_no_retry(self):
@@ -364,6 +366,7 @@ class PlayerTests(unittest.TestCase):
         with self.assertRaises(BattleError):
             self.p.cavalry()
         self.task.tap.assert_called_once_with(1172, 444)
+        self.task.sleep.assert_called_once_with(3)
         self.task.tap.reset_mock()
         self.task.text_at.side_effect = ["Alt", "0"]
         with self.assertRaises(BattleError):

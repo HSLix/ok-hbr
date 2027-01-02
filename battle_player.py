@@ -8,6 +8,7 @@ import numpy as np
 from battle_plan import ENEMIES, DEFAULT_PAIRS, Step, clean_skill as clean, display_name, names, skill_name, skill_partners
 
 ACTION_TIMEOUT = 120
+SPECIAL_ACTION_DELAY = 3
 CAVALRY = ("魔界骑兵起动", "魔界骑兵启动")
 ELEMENTS = frozenset("火冰雷光暗")
 PORTRAITS = (106, 300, 492, 676, 838, 1000)
@@ -405,6 +406,7 @@ class BattlePlayer:
             return self.ready() and (seen or self.cavalry_count() == before - 1)
 
         self.wait(complete, "未确认魔界骑兵释放，已停止以免重复消耗", 22)
+        self.t.sleep(SPECIAL_ACTION_DELAY)
 
     def ally_prompt(self):
         return self.t.text_at(448, 452, 593, 506) == "选择对象"
@@ -488,6 +490,9 @@ class BattlePlayer:
                 selected = retry(selected, same_skill, click_skill)
         self.t.sleep(.4)
         self.wait(selected, f"未确认「{name}」选择完成", 22 if retry else 15)
+        if name == "鬼神化":
+            self.t.sleep(SPECIAL_ACTION_DELAY)
+            return
         if isinstance(target, int):
             self.click(PORTRAITS[target - 1], 588)
             self.t.sleep(.4)
@@ -599,6 +604,9 @@ class BattlePlayer:
             s = row.step
             self.t.log_info(f"排轴 {s.turn or '特殊行动'} {s.od_label}")
             report(index, "准备行动")
+            if s.cavalry:
+                report(index, "魔界骑兵启动")
+                self.cavalry()
             for src, dest in row.swaps:
                 report(index, f"换位 {src} → {dest}", dest)
                 self.select(src)

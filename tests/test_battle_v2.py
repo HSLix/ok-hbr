@@ -16,12 +16,42 @@ def phase(kind="normal", od=None, ghost=False):
     return dict(type=kind, od=od, front=[{}, {}, cell], states=[state] if ghost else [])
 
 
-def axis(*blocks):
-    return parse_axis(dict(v=2, teams={"1": dict(slots=[dict(styleId=s) for s in STYLES])},
+def axis(*blocks, styles=STYLES):
+    return parse_axis(dict(v=2, teams={"1": dict(slots=[dict(styleId=s) for s in styles])},
                            items=[dict(kind="turn", turnOverride=9, phases=b) for b in blocks]))
 
 
 class V2Tests(unittest.TestCase):
+    def test_cavalry_before_bonus_skills_without_moving_caster(self):
+        style = "31C:Ivar_Bon_Yamawaki:008"
+        state = dict(teamId=1, styleId=style, stateId=style + ":st0")
+        action = phase("od", "OD2/Bonus1")
+        action["states"] = [state]
+        action["front"] = [dict(teamId=1, styleId=s, skillId="common:cmd:normal_attack")
+                           for s in STYLES[:3]]
+        styles = [*STYLES[:5], style]
+        od, cavalry, skills = compile_axis(axis([action], styles=styles), {})
+        self.assertEqual(od.step.start_od, 2)
+        self.assertTrue(cavalry.step.cavalry)
+        self.assertFalse(cavalry.step.enter)
+        self.assertEqual((cavalry.swaps, cavalry.skills), ((), ()))
+        self.assertEqual(cavalry.step.source, skills.step.source)
+        self.assertTrue(skills.step.enter)
+        self.assertEqual(len(skills.skills), 3)
+        self.assertFalse(skills.swaps)
+
+        both = phase(ghost=True)
+        both["states"].append(state)
+        ghost, cavalry, skills = axis([both], styles=styles).steps
+        self.assertEqual(ghost.moves[2].skill, "鬼神化")
+        self.assertTrue(cavalry.cavalry)
+        self.assertEqual([ghost.enter, cavalry.enter, skills.enter], [False, False, True])
+        with self.assertRaisesRegex(AxisImportError, "所属角色"):
+            axis([action])
+        action["states"].append(state)
+        with self.assertRaisesRegex(AxisImportError, "重复"):
+            axis([action], styles=styles)
+
     def test_web_targets_resolve_after_switching_slots(self):
         action = phase()
         cell = action["front"][2]
