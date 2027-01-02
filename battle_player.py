@@ -1,13 +1,34 @@
 """把单队排轴转换为前排换位、技能和回合确认。"""
-import logging
 import re
 from dataclasses import dataclass
 
-from battle_plan import DEFAULT_PAIRS, Step, clean_skill as clean, display_name, names, skill_name, skill_partners
+import cv2
+import numpy as np
+
+from battle_plan import ENEMIES, DEFAULT_PAIRS, Step, clean_skill as clean, display_name, names, skill_name, skill_partners
 
 ACTION_TIMEOUT = 120
 CAVALRY = ("魔界骑兵起动", "魔界骑兵启动")
 ELEMENTS = frozenset("火冰雷光暗")
+PORTRAITS = (106, 300, 492, 676, 838, 1000)
+NORMAL_ATTACKS = ("普攻", "通常攻击", "普通攻击")
+
+
+def enemy_bars(frame):
+    """取血条下缘的水平亮暗交界，避开随模型和剩余 HP 变化的区域。"""
+    if frame is None:
+        return []
+    ui = cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(ui, cv2.COLOR_BGR2GRAY)
+    edge = cv2.subtract(gray[:-2], gray[2:])
+    mask = cv2.morphologyEx((edge > 52).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((1, 7), np.uint8))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((1, 115), np.uint8))
+    bars = sorted((int(x + w // 2), int(y - 4))
+                  for x, y, w, h, _ in cv2.connectedComponentsWithStats(mask)[2][1:]
+                  if 140 <= w <= 180 and h <= 4 and x > 360 and 165 <= y <= 420)
+    if len(bars) in (2, 3) and all(b[0] - a[0] >= 150 for a, b in zip(bars, bars[1:])):
+        return bars
+    return []
 
 
 class BattleError(RuntimeError):
@@ -18,7 +39,7 @@ class BattleError(RuntimeError):
 class Round:
     step: Step
     swaps: tuple[tuple[int, int], ...]
-    skills: tuple[tuple[int, str, str], ...]
+    skills: tuple[tuple[int, str, str, int | str], ...]
 
 
 def compile_axis(axis, overrides):
@@ -31,15 +52,26 @@ def compile_axis(axis, overrides):
                 continue
             if move.form:
                 raise ValueError(f"第 {i} 行尚不支持切换形态")
-            if move.target:
-                logging.getLogger(__name__).warning("第 %s 行 %s 忽略指定目标 %s", i, move.role, move.target)
             src = order.index(move.role)
             if src != dest:
                 swaps.append((src + 1, dest + 1))
                 order[src], order[dest] = order[dest], order[src]
-            if move.skill:
-                name = skill_name(move.role, move.skill, overrides)
-                skills.append((dest + 1, display_name(move.role), name))
+        # 所有换位都先于选技能，后一个换位也可能移动前一个技能的目标。
+        for dest, move in enumerate(step.moves, 1):
+            if not move.skill:
+                continue
+            name = skill_name(move.role, move.skill, overrides)
+            target = move.target
+            if target:
+                if name in ("指挥行动", "鬼神化") or clean(name) in CAVALRY:
+                    raise ValueError(f"第 {i} 行「{name}」不支持指定目标")
+                if target in order:
+                    if name in NORMAL_ATTACKS:
+                        raise ValueError(f"第 {i} 行普通攻击不能指定队友")
+                    target = order.index(target) + 1
+                elif target not in ENEMIES.values():
+                    raise ValueError(f"第 {i} 行目标不在队伍中：{target}")
+            skills.append((dest, display_name(move.role), name, target))
         rounds.append(Round(step, tuple(swaps), tuple(skills)))
     return rounds
 
@@ -153,7 +185,7 @@ class BattlePlayer:
     def key(self, key, delay=.36):
         if self.background:
             if isinstance(key, int) and 1 <= key <= 6:
-                self.click((106, 300, 492, 676, 838, 1000)[key - 1], 588)
+                self.click(PORTRAITS[key - 1], 588)
             elif key == "enter":
                 self.click(1174, 590)
             elif key in ("down", "up"):
@@ -374,9 +406,42 @@ class BattlePlayer:
 
         self.wait(complete, "未确认魔界骑兵释放，已停止以免重复消耗", 22)
 
-    def choose(self, slot, role, name):
-        self.t.log_info(f"{slot} 号位 {role} · {name}")
-        if name in ("普攻", "通常攻击", "普通攻击", "指挥行动"):
+    def ally_prompt(self):
+        return self.t.text_at(448, 452, 593, 506) == "选择对象"
+
+    def choose_enemy(self, target):
+        bars = self.t.wait_until(lambda: enemy_bars(self.t.frame), time_out=3, settle_time=0)
+        if not bars:
+            raise BattleError("无法确认两条或三条敌方血条")
+        sides = ("左敌", "右敌") if len(bars) == 2 else tuple(ENEMIES.values())
+        if target not in sides:
+            raise BattleError(f"双敌场景无法指定「{target}」，请在排轴中选择左敌或右敌")
+        dest = sides.index(target)
+
+        def marked(index):
+            x, y = bars[index]
+            return "攻击目标" in self.t.text_at(x - 65, y - 59, x + 65, y - 13)
+
+        if marked(dest):
+            return
+        if self.background:
+            self.click(*bars[dest])
+            self.t.sleep(.35)
+            self.wait(lambda: marked(dest), f"未确认攻击目标为{target}")
+            return
+
+        # Q/E 会循环。先确认起点，逐步核对，避免漏键后继续切错目标。
+        current = next((i for i in range(len(bars)) if i != dest and marked(i)), None)
+        if current is None:
+            raise BattleError("未识别当前攻击目标，无法用 Q/E 切换")
+        step = 1 if dest > current else -1
+        for index in range(current + step, dest + step, step):
+            self.key("e" if step > 0 else "q")
+            self.wait(lambda i=index: marked(i), f"未确认攻击目标为{sides[index]}")
+
+    def choose(self, slot, role, name, target=""):
+        self.t.log_info(f"{slot} 号位 {role} · {name}" + (f" → {target}" if target else ""))
+        if name == "指挥行动" or (name in NORMAL_ATTACKS and not target):
             return
         if clean(name) in CAVALRY:
             return self.cavalry()
@@ -392,7 +457,12 @@ class BattlePlayer:
 
                 selected = retry(self.ready, lambda: self.menu() and name in self.t.text_at(550, 18, 734, 92),
                                  press_special)
+        elif name in NORMAL_ATTACKS:
+            # 先明确当前行动者，否则点血条会修改上一名角色的攻击目标。
+            self.click(152, 432)
         else:
+            if isinstance(target, int):
+                selected = self.ally_prompt
             box = self.find_skill(name, role)
             def click_skill(item):
                 self.click(item.x + item.width // 2, item.y + item.height // 2, pixels=True)
@@ -415,9 +485,18 @@ class BattlePlayer:
 
             click_skill(box)
             if retry:
-                selected = retry(self.ready, same_skill, click_skill)
+                selected = retry(selected, same_skill, click_skill)
         self.t.sleep(.4)
         self.wait(selected, f"未确认「{name}」选择完成", 22 if retry else 15)
+        if isinstance(target, int):
+            self.click(PORTRAITS[target - 1], 588)
+            self.t.sleep(.4)
+            self.wait(lambda: self.ready() and not self.ally_prompt(),
+                      f"未确认「{name}」选中 {target} 号位，请检查该角色是否可选")
+        elif self.ally_prompt():
+            raise BattleError(f"「{name}」需要选择队友，请在排轴中指定我方目标")
+        elif target:
+            self.choose_enemy(target)
 
     def od_panel(self):
         if "取消" in self.t.text_at(546, 591, 738, 673):

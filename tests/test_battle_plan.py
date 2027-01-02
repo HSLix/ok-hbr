@@ -46,7 +46,7 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(turn_badge(replace(bonus, turn="第 2 块 T5", od="OD2/Bonus2")), ("OD2", "T5 · B2"))
         self.assertEqual(turn_badge(replace(bonus, od="", od_boundary=True)), ("普通回合", "T1 · 分界"))
 
-    def test_ignore_target_only(self):
+    def test_compile_enemy_target(self):
         from dataclasses import replace
         from battle_player import compile_axis
         axis = read_jpg(jpg())
@@ -56,11 +56,11 @@ class ImportTests(unittest.TestCase):
             row = replace(step, moves=(replace(move, **changes), *step.moves[1:]))
             return replace(axis, steps=(axis.steps[0], row, *axis.steps[2:]))
 
-        with self.assertLogs("battle_player", level="WARNING"):
-            rounds = compile_axis(axis, {})
+        rounds = compile_axis(axis, {})
         expected = compile_axis(modified(target=""), {})
         self.assertTrue(rounds[1].skills)
-        self.assertEqual(rounds[1].skills, expected[1].skills)
+        self.assertEqual(rounds[1].skills[0][-1], "右敌")
+        self.assertEqual(expected[1].skills[0][-1], "")
         self.assertEqual(rounds[1].swaps, expected[1].swaps)
         self.assertEqual(rounds[2:], expected[2:])
         with self.assertRaisesRegex(ValueError, "切换形态"):
@@ -134,9 +134,11 @@ class ImportTests(unittest.TestCase):
 
             with patch.object(QDialog, "exec", confirm):
                 w.import_file(path, False)
-                self.assertIn("忽略目标", w.steps.item(1, 1).text())
-                self.assertIn("忽略", w.summary.toolTip())
-                self.assertTrue(w.help_text.isHidden())
+                self.assertIn("指定目标", w.steps.item(1, 1).text())
+                self.assertIn("三敌", w.summary.toolTip())
+                self.assertFalse(w.help_text.isHidden())
+                self.assertIn("双敌", w.help_text.text())
+                self.assertIn("索敌可能不稳定", w.help_text.text())
                 self.assertIn(TEAM_ORDER, w.team.toolTip())
                 self.assertIn("第 3 队", w.team.toolTip())
                 self.assertIn("第 3 队", w.picker.currentItem().text())

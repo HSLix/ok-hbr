@@ -22,6 +22,17 @@ def axis(*blocks):
 
 
 class V2Tests(unittest.TestCase):
+    def test_web_targets_resolve_after_switching_slots(self):
+        action = phase()
+        cell = action["front"][2]
+        for target, expected in ((STYLES[2].rsplit(":", 1)[0], 1),
+                                 ("cancer-left", "左敌"), ("cancer-middle", "中敌"),
+                                 ("cancer-right", "右敌")):
+            with self.subTest(target=target):
+                cell["target"] = target
+                row, = compile_axis(axis([action]), {})
+                self.assertEqual(row.skills[0][-1], expected)
+
     def test_ghost_in_bonus_and_extra(self):
         extra = phase("extra")
         plan = axis([phase("od", "OD3/Bonus1"), extra, phase("od", "OD3/Bonus2"), extra,
@@ -34,9 +45,9 @@ class V2Tests(unittest.TestCase):
         self.assertEqual([r.step.source for r in rows if r.step.od_boundary], ["第 1 块 T9 第 10 步"])
         for i in (5, 13):
             self.assertFalse(rows[i].step.enter)
-            self.assertEqual(rows[i].skills, ((3, "手冢", "鬼神化"),))
+            self.assertEqual(rows[i].skills, ((3, "手冢", "鬼神化", ""),))
             self.assertTrue(rows[i+1].step.enter)
-            self.assertEqual(rows[i+1].skills, ((3, "手冢", "凌空铁锤"),))
+            self.assertEqual(rows[i+1].skills, ((3, "手冢", "凌空铁锤", ""),))
         self.assertEqual(rows[14].step.turn, "追加回合")
 
     def test_od_resets_by_block_and_attaches_to_last_enter(self):

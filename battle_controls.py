@@ -220,9 +220,6 @@ class BattleControls(QWidget):
         if not self.settings.value("skip", False, bool) and not self.notice(True):
             return
         self.row = self.first = self.start.currentIndex()
-        if any(m.target for r in turns[self.first:] for m in r.step.moves):
-            if QMessageBox.question(self, "指定目标", "将忽略指定目标，仍要执行吗？") != QMessageBox.Yes:
-                return
         self.task = task
         self.events = SimpleQueue()
         task.request = Request(self.tab.current, turns, self.first, self.tab.library.partners.copy(),

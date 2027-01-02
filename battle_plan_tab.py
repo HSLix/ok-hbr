@@ -21,7 +21,8 @@ from battle_controls import BattleControls
 TEAM_ORDER = "按游戏队伍圆点从左往右数，最左边是第 1 队。"
 BOSS_HINT = "强烈建议配置一套既能应对单体 BOSS，也能应对群体 BOSS 的战斗方案。"
 TEAM_NAMES = ["当前队伍（不切换）", *(f"第 {i} 队" for i in range(1, 21))]
-TARGET_HINT = "暂不支持指定目标，执行时忽略目标设置，仍尝试释放技能。"
+TARGET_HINT = ("双敌选左、右，三敌选左、中、右。队友按换位后的头像选择。"
+               "指定目标仍在试用，索敌可能不稳定。建议优先使用群体技能或无需选目标的增益、减益技能。")
 
 
 def compatibility(axis):
@@ -31,7 +32,7 @@ def compatibility(axis):
     if forms:
         lines.append(f"第 {'、'.join(forms)} 行包含切换形态，方案无法执行。")
     if targets:
-        lines.append(f"暂不支持指定目标。将忽略 {targets} 处目标设置，仍尝试释放技能。")
+        lines.append(f"共 {targets} 处指定目标。{TARGET_HINT}")
     return "\n".join(lines)
 
 
@@ -714,7 +715,9 @@ class BattlePlanTab(QWidget):
         intro.addWidget(first)
         intro.addWidget(button("从 JPG 导入", lambda: self.browse(False)))
         intro.addWidget(label("也可以将排轴网站导出的 JPG 原图拖到这里。"))
-        intro.addWidget(label(TARGET_HINT))
+        hint = label(TARGET_HINT)
+        hint.setWordWrap(True)
+        intro.addWidget(hint)
         intro.addStretch()
         root.addWidget(self.welcome, 1)
 
@@ -1070,7 +1073,7 @@ class BattlePlanTab(QWidget):
             self.controls.reset()
             return
         warning = compatibility(self.axis)
-        self.help_text.setVisible(any(m.form for s in self.axis.steps for m in s.moves))
+        self.help_text.setVisible(bool(warning))
         self.help_text.setStyleSheet("background: rgba(224,157,39,32); border-left: 3px solid #d69227; padding: 5px")
         self.help_text.setText(warning)
         self.summary.setToolTip(warning)
@@ -1261,7 +1264,7 @@ class BattlePlanTab(QWidget):
                     skill = skill_name(m.role, m.skill, self.library.overrides) if m.skill else "—"
                     text = display_name(m.role) + "\n" + skill
                 if m.target:
-                    text += "\n忽略目标 · " + display_name(m.target)
+                    text += "\n指定目标 · " + display_name(m.target)
                 if m.form:
                     text += "\n不支持切换形态，方案无法执行。"
                 cells.append(text)

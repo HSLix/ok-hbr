@@ -2,6 +2,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
+import numpy as np
+
 from battle_plan import DEFAULT_PAIRS, Axis, Move, Step, display_name, parse_axis, skill_name
 from app_notifications import REMINDER_TITLE
 from battle_player import BattleError, BattlePlayer, compile_axis, skill_distance
@@ -213,6 +215,7 @@ class PlayerTests(unittest.TestCase):
 
         task = Task()
         task.sleep = task.log_info = Mock()
+        task.text_at = Mock(return_value="")
         task.precise_click = Mock()
         player = BattlePlayer(task)
         player.select = player.check_focus = Mock()
@@ -256,7 +259,78 @@ class PlayerTests(unittest.TestCase):
                                        for r in roles), True)
         rows = compile_axis(Axis("", TEAM, (row("丁己丙"), row("--甲"), row("丁戊甲"))), {})
         self.assertEqual([r.swaps for r in rows], [((4, 1), (6, 2)), ((4, 3),), ((5, 2),)])
-        self.assertEqual(rows[1].skills, ((3, "甲", "普通攻击"),))
+        self.assertEqual(rows[1].skills, ((3, "甲", "普通攻击", ""),))
+
+    def test_buff_uses_final_slot_after_later_swap(self):
+        buff = Move("甲", "好心情之舞", "乙", None)
+        swap = Move("戊", "普攻", "", None)
+        steps = (Step("T1", "", (buff, swap, EMPTY), True),
+                 Step("T2", "", (buff, EMPTY, EMPTY), True))
+        rows = compile_axis(Axis("", TEAM, steps), {})
+        self.assertEqual([r.skills[0][-1] for r in rows], [5, 5])
+
+    def test_buff_clicks_portrait_only_during_prompt(self):
+        self.p.find_skill = Mock(return_value=SimpleNamespace(x=100, y=200, width=60, height=30))
+        self.p.click = Mock()
+        self.p.ally_prompt = Mock(side_effect=[True, False])
+        self.p.choose(3, "丙", "好心情之舞", 5)
+        self.assertEqual(self.p.click.call_args_list, [call(130, 215, pixels=True), call(838, 588)])
+        self.p.click.reset_mock()
+        self.p.ally_prompt = Mock(return_value=False)
+        with self.assertRaises(BattleError):
+            self.p.choose(3, "丙", "好心情之舞", 5)
+        self.p.click.assert_called_once_with(130, 215, pixels=True)
+        self.p.ally_prompt.return_value = True
+        with self.assertRaisesRegex(BattleError, "是否可选"):
+            self.p.choose(3, "丙", "好心情之舞", 3)
+        with self.assertRaisesRegex(BattleError, "指定我方目标"):
+            self.p.choose(3, "丙", "好心情之舞")
+
+    def test_enemy_bars_and_target_confirmation(self):
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        for x in (570, 780, 1000):
+            frame[238:248, x:x+160] = 220
+        self.task.frame = frame
+        self.p.background = True
+        self.p.click = Mock()
+        self.task.text_at.side_effect = ["", "", "攻击目标"]
+        self.p.choose(1, "甲", "普通攻击", "右敌")
+        self.assertEqual(self.p.click.call_args_list, [call(152, 432), call(1080, 242)])
+        self.task.text_at.side_effect = ["", ""]
+        with self.assertRaisesRegex(BattleError, "未确认攻击目标"):
+            self.p.choose_enemy("中敌")
+        self.p.click.assert_called_with(860, 242)
+        frame[:, :780] = 0
+        self.p.click.reset_mock()
+        with self.assertRaisesRegex(BattleError, "双敌"):
+            self.p.choose_enemy("中敌")
+        self.p.click.assert_not_called()
+        self.task.text_at.side_effect = ["", "攻击目标"]
+        self.p.choose_enemy("左敌")
+        self.p.click.assert_called_once_with(860, 242)
+        frame[:, 1000:] = 0
+        self.p.click.reset_mock()
+        with self.assertRaisesRegex(BattleError, "两条或三条"):
+            self.p.choose_enemy("左敌")
+        self.p.click.assert_not_called()
+
+    @patch("battle_player.enemy_bars")
+    def test_foreground_target_checks_each_key(self, bars):
+        bars.return_value = [(675, 242), (880, 242), (1115, 242)]
+        self.task.text_at.side_effect = ["", "攻击目标", "攻击目标", "攻击目标"]
+        self.p.choose_enemy("右敌")
+        self.assertEqual(self.p.key.call_args_list, [call("e"), call("e")])
+        self.p.key.reset_mock()
+        bars.return_value = bars.return_value[1:]
+        self.task.text_at.side_effect = ["", "攻击目标", "攻击目标", "攻击目标"]
+        self.p.choose_enemy("左敌")
+        self.p.choose_enemy("左敌")
+        self.p.key.assert_called_once_with("q")
+        self.p.key.reset_mock()
+        self.task.text_at.side_effect = ["", ""]
+        with self.assertRaisesRegex(BattleError, "未识别当前攻击目标"):
+            self.p.choose_enemy("右敌")
+        self.p.key.assert_not_called()
 
     def test_skills_ignore_descriptions_and_click_physical_coordinates(self):
         def box(y):
