@@ -66,6 +66,52 @@ class ImportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "切换形态"):
             compile_axis(modified(form="切换"), {})
 
+    def test_preview_warning_interactions(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtWidgets import QApplication
+        from battle_plan_tab import BattlePlanTab, TARGET_HINT
+
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as tmp, patch("battle_plan_tab.QMessageBox.information") as info:
+            w = BattlePlanTab(tmp)
+            w.assign(jpg())
+            w.resize(1200, 850)
+            w.show()
+            app.processEvents()
+            view = w.steps.viewport()
+
+            def mouse(pos, click=False):
+                events = (QEvent.MouseButtonPress, QEvent.MouseButtonRelease) if click else (QEvent.MouseMove,)
+                for event in events:
+                    button = Qt.LeftButton if click else Qt.NoButton
+                    buttons = Qt.LeftButton if event == QEvent.MouseButtonPress else Qt.NoButton
+                    app.sendEvent(view, QMouseEvent(event, pos, view.mapToGlobal(pos), button, buttons, Qt.NoModifier))
+
+            normal = w.steps.visualItemRect(w.steps.item(1, 2)).center()
+            warning = w.steps.visualItemRect(w.steps.item(1, 1)).center()
+            mouse(normal)
+            before = view.grab().toImage().pixelColor(warning.x(), warning.y() - 15)
+            mouse(warning)
+            self.assertEqual(view.cursor().shape(), Qt.PointingHandCursor)
+            self.assertNotEqual(before, view.grab().toImage().pixelColor(warning.x(), warning.y() - 15))
+            mouse(warning, click=True)
+            info.assert_called_once()
+            self.assertIn("一击入魂", info.call_args.args[2])
+            self.assertIn(TARGET_HINT, info.call_args.args[2])
+            info.reset_mock()
+            mouse(normal)
+            self.assertEqual(view.cursor().shape(), Qt.ArrowCursor)
+            mouse(normal, click=True)
+            info.assert_not_called()
+            w.summary.click()
+            info.assert_called_once_with(w, "方案警告", w.summary.toolTip())
+            skill = dict(style="风格1", selectedTab=1, skill="鬼神化")
+            w.assign(jpg(turns=[dict(turn="T1", od=None)], skills=[[skill, {}, {}]]))
+            self.assertFalse(w.summary.isEnabled())
+            w.close()
+
     def test_confirm_import_and_update(self):
         from pathlib import Path
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

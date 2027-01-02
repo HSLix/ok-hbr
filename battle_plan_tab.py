@@ -548,6 +548,9 @@ def turn_badge(step):
     return turn or "特殊行动", ""
 
 
+WARNING_ROLE = Qt.UserRole + 1
+
+
 class ActionDelegate(QStyledItemDelegate):
     """Keep full text in the model for tooltips and accessibility."""
 
@@ -579,6 +582,8 @@ class ActionDelegate(QStyledItemDelegate):
             if index.column() == 0:
                 painter.fillRect(rect.left(), rect.top(), 3, rect.height(), QColor("#218cdf"))
         painter.fillRect(rect.left(), rect.bottom(), rect.width(), 1, QColor(128, 144, 160, 37))
+        if index.data(WARNING_ROLE) and option.state & QStyle.State_MouseOver:
+            painter.fillRect(rect.adjusted(1, 2, -1, -2), QColor(255, 165, 0, 65))
         area = rect.adjusted(10, 0, -6, 0)
         font = option.font
         font.setPixelSize(13)
@@ -617,9 +622,9 @@ class ActionDelegate(QStyledItemDelegate):
             painter.restore()
             return
         elif "\n" in text:
-            role, text, *notes = text.split("\n")
+            role, text, *_ = text.split("\n")
             role = short_name(role)
-            if notes:
+            if index.data(WARNING_ROLE):
                 text = "⚠ " + text
             painter.setPen(muted)
             if area.width() < 175:
@@ -849,6 +854,10 @@ class BattlePlanTab(QWidget):
         self.tabs = QTabWidget()
         self.steps = table(["回合", "前排 · 左", "前排 · 中", "前排 · 右", "确认"])
         self.steps.setItemDelegate(ActionDelegate(self.steps))
+        self.steps.setMouseTracking(True)
+        self.steps.entered.connect(self.hover_step)
+        self.steps.viewportEntered.connect(self.steps.viewport().unsetCursor)
+        self.steps.clicked.connect(self.show_step_warning)
         self.steps.setAlternatingRowColors(False)
         self.steps.setStyleSheet("QHeaderView::section {background: rgba(128,144,160,22); border: none; padding: 7px}")
         header = self.steps.horizontalHeader()
@@ -858,7 +867,12 @@ class BattlePlanTab(QWidget):
             header.setSectionResizeMode(col, QHeaderView.Fixed)
             header.resizeSection(col, width)
         self.steps.verticalHeader().setDefaultSectionSize(46)
-        self.summary = label()
+        self.summary = QToolButton()
+        self.summary.setStyleSheet("""
+            QToolButton { border: none; border-radius: 5px; padding: 4px 8px; color: palette(text) }
+            QToolButton:enabled:hover { background: rgba(255,165,0,65) }
+        """)
+        self.summary.clicked.connect(lambda: QMessageBox.information(self, "方案警告", self.summary.toolTip()))
         self.tabs.setCornerWidget(self.summary)
         self.tabs.addTab(self.steps, "行动预览")
         panel = QWidget()
@@ -1060,6 +1074,8 @@ class BattlePlanTab(QWidget):
         self.help_text.setStyleSheet("background: rgba(224,157,39,32); border-left: 3px solid #d69227; padding: 5px")
         self.help_text.setText(warning)
         self.summary.setToolTip(warning)
+        self.summary.setEnabled(bool(warning))
+        self.summary.setCursor(Qt.PointingHandCursor if warning else Qt.ArrowCursor)
         self.icons = portraits(self.raw)
         keys = dict.fromkeys((role, skill_key(skill)) for role, skill in self.axis.skills)
         fill_skills(self.skills, keys, self.library)
@@ -1222,10 +1238,18 @@ class BattlePlanTab(QWidget):
                       for i in range(self.skills.rowCount()))
         self.tabs.setTabText(1, f"国服技能名 · {missing} 待核对" if missing else f"国服技能名 · {self.skills.rowCount()}")
 
+    def hover_step(self, index):
+        self.steps.viewport().setCursor(Qt.PointingHandCursor if index.data(WARNING_ROLE) else Qt.ArrowCursor)
+
+    def show_step_warning(self, index):
+        if index.data(WARNING_ROLE):
+            QMessageBox.information(self, f"第 {index.row() + 1} 行 · 技能警告", index.data(Qt.ToolTipRole))
+
     def preview(self):
         axis = self.axis
         warning = "   ⚠" if self.summary.toolTip() else ""
-        self.summary.setText(f"{len(axis.steps)} 行 · {sum(s.enter for s in axis.steps)} 次确认{warning}  ")
+        self.summary.setText(f"{len(axis.steps)} 行 · {sum(s.enter for s in axis.steps)} 次确认{warning}")
+        self.steps.viewport().unsetCursor()
         self.steps.setColumnWidth(4, 90 if any(s.enter and s.start_od for s in axis.steps) else 60)
         self.steps.clearSpans()
         self.steps.setRowCount(len(axis.steps))
@@ -1233,12 +1257,13 @@ class BattlePlanTab(QWidget):
             cells = []
             for m in s.moves:
                 text = "—"
-                if m.skill:
-                    text = display_name(m.role) + "\n" + skill_name(m.role, m.skill, self.library.overrides)
+                if m.skill or m.target or m.form:
+                    skill = skill_name(m.role, m.skill, self.library.overrides) if m.skill else "—"
+                    text = display_name(m.role) + "\n" + skill
                 if m.target:
                     text += "\n忽略目标 · " + display_name(m.target)
                 if m.form:
-                    text += "\n不支持切换形态"
+                    text += "\n不支持切换形态，方案无法执行。"
                 cells.append(text)
             confirm = "Enter" if s.enter else "—"
             if s.start_od and not s.enter:
@@ -1255,6 +1280,12 @@ class BattlePlanTab(QWidget):
                     item.setData(Qt.UserRole, turn_badge(s))
                     if s.od_boundary:
                         tip = f"{heading}\n本块在此步之前开启的 OD 为前置，之后开启的为后置。追加回合不改变分界。"
+                elif 1 <= j <= 3:
+                    move = s.moves[j - 1]
+                    if move.target or move.form:
+                        item.setData(WARNING_ROLE, True)
+                        if move.target:
+                            tip += "\n" + TARGET_HINT
                 elif j == 4 and s.enter and s.start_od:
                     item.setData(Qt.UserRole, s.start_od)
                 item.setToolTip(tip)
