@@ -3,9 +3,41 @@
 import os
 
 
+def get_exe_by_hwnd(hwnd):
+    import psutil
+    import win32gui
+    import win32process
+    from ok.util.win32_window import logger
+
+    empty = ("", "", "")
+    try:
+        if not win32gui.IsWindow(hwnd):
+            return empty
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        if pid <= 0:
+            return empty
+        process = psutil.Process(pid)
+        fields = []
+        for read in (process.name, process.exe, process.cmdline):
+            try:
+                fields.append(read())
+            except psutil.AccessDenied as error:
+                logger.error(f"get_exe_by_hwnd process.{read.__name__}() error", error)
+                fields.append("")
+        return tuple(fields)
+    except psutil.NoSuchProcess:
+        # 窗口可能比所属进程存活更久，放弃整条记录，避免继续读取失效 PID。
+        return empty
+    except Exception as error:
+        logger.error("get_exe_by_hwnd error", error)
+        return empty
+
+
 def configure_windows_capture():
     from ok.util import win32_window
 
+    # ok-script 3.0.34 会对同一已退出进程的三个字段分别反复记录异常。
+    win32_window.get_exe_by_hwnd = get_exe_by_hwnd
     build = win32_window.WINDOWS_BUILD_NUMBER
     if not 18362 <= build < 20348:
         return

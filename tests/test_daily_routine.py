@@ -1,4 +1,5 @@
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from config import config
@@ -20,6 +21,8 @@ class DailyRoutineTests(unittest.TestCase):
         self.routine = DailyRoutineTask(executor=executor, app=None)
         self.routine.config = self.routine.default_config.copy()
         self.routine.log_info = Mock()
+        self.routine.read = Mock(return_value=[])
+        self.routine.notification = Mock()
         self.order = [TitleEntryTask, IdleRewardTask, WeeklyPackTask, DailyDrawTask, DailyStaminaTask,
                       MissionRewardTask, GiftRewardTask, EventDeadlineTask, CloseGameTask]
         self.calls = []
@@ -60,6 +63,52 @@ class DailyRoutineTests(unittest.TestCase):
         events.notification.reset_mock()
         self.routine.run()
         self.assertEqual(events.notification.call_args.args[0], message.rsplit("\n", 1)[0])
+
+    def test_resume_exploration_skips_every_step_after_login(self):
+        entry = self.tasks[TitleEntryTask]
+        entry.run_task = entry.collect_login_rewards
+        entry.check_dialogs = Mock()
+        entry.reached_home = Mock(return_value=False)
+        entry.read = Mock(side_effect=self.exploration_labels)
+        with patch("title_entry.check_agreement"):
+            self.routine.run()
+        self.assertEqual(self.calls, [])
+        self.routine.notification.assert_called_once()
+        self.assertIn("废域", self.routine.notification.call_args.args[0])
+        self.assertTrue(self.routine.notification.call_args.kwargs["tray"])
+
+    @staticmethod
+    def exploration_labels(*region):
+        labels = {(400, 34, 525, 80): "AUTO OFF", (45, 18, 330, 86): "能量"}
+        return [SimpleNamespace(name=labels[region])]
+
+    def test_skip_even_when_only_close_enabled(self):
+        self.routine.config = dict.fromkeys(self.routine.config, False)
+        self.routine.config["关闭游戏"] = True
+        self.routine.read.side_effect = self.exploration_labels
+        self.routine.run()
+        self.assertEqual(self.calls, [])
+        self.routine.notification.assert_called_once()
+
+    def test_already_exploring_at_start(self):
+        entry = self.tasks[TitleEntryTask]
+        entry.run_task = TitleEntryTask.run_task.__get__(entry)
+        entry.read = Mock(side_effect=self.exploration_labels)
+        entry.check_dialogs = Mock()
+        entry.reached_home = Mock(return_value=False)
+        entry.click = Mock()
+        with patch("title_entry.check_agreement"), patch("title_entry.find_login_dialog", return_value=None):
+            self.routine.run()
+        entry.click.assert_not_called()
+        self.assertEqual(self.calls, [])
+        self.routine.notification.assert_called_once()
+
+    def test_auto_alone_does_not_skip_daily(self):
+        self.routine.config["初始化"] = False
+        self.routine.read.side_effect = [[SimpleNamespace(name="AUTO ON")], [], []]
+        self.routine.run()
+        self.assertEqual(self.calls, self.order[1:])
+        self.routine.notification.assert_not_called()
 
     def test_keep_game_open(self):
         self.routine.config["关闭游戏"] = False

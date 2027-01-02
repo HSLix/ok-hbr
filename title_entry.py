@@ -24,6 +24,17 @@ CONFIRM = re.compile(r"^\s*(?:O\s*K|确\s*[认定])\s*$", re.I)
 REWARD_RESET = re.compile(r"登录奖励.*重置")
 SKIP = re.compile(r"^S\s*K\s*I\s*P$", re.IGNORECASE)
 REWARD_TITLE = re.compile(r"登\s*录\s*奖\s*励|LOGIN\s*BONUS", re.IGNORECASE)
+IN_DUNGEON = object()
+
+
+def in_dungeon(task):
+    def label(*region):
+        return "".join("".join(box.name for box in task.read(*region)).split())
+
+    # 探索和战斗都有 AUTO，探索按钮的位置及左上角能量栏用于区分。
+    auto = label(400, 34, 525, 80).upper().replace("0", "O")
+    return auto in ("AUTOON", "AUTOOFF") and (
+        "能量" in label(45, 18, 330, 86) or "持有卡片" in label(40, 80, 235, 130))
 
 
 def close_game(task, action):
@@ -253,6 +264,8 @@ class TitleEntryTask(LoginBonusMixin, HomeTask):
             self.check_dialogs()
             if self.reached_home():
                 return True
+            if in_dungeon(self):
+                return IN_DUNGEON
             if self.handle_login_bonus():
                 last_seen = monotonic()
                 continue
@@ -370,6 +383,8 @@ class TitleEntryTask(LoginBonusMixin, HomeTask):
                 continue
             if self.reached_home():
                 return True
+            if in_dungeon(self):
+                return IN_DUNGEON
             if self.has_login_error():
                 if recovered:
                     raise RuntimeError("请求 ID 异常再次出现，停止重复登录")

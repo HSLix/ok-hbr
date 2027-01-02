@@ -18,6 +18,19 @@ class DailyDrawTask(LotteryMixin, BattleTask):
     def in_lottery(self):
         return self.text_at(40, 665, 185, 710) == "普通扭蛋"
 
+    def tab_selected(self, x):
+        # 两个分类的文字始终可见，在文字外侧检查选中项的粉色底（BGR）。
+        patch = self.viewport.crop(self.frame, x - 5, 682, x + 5, 691)
+        blue, green, red = patch.mean(axis=(0, 1))
+        return red > 125 and red - green > 50 and blue > green
+
+    def reset_lottery(self):
+        self.tap(294, 686)
+        self.require(lambda: self.tab_selected(355), "未切换到探索券扭蛋")
+        self.tap(108, 686)
+        self.require(lambda: self.tab_selected(50) and self.in_lottery(), "未切回普通扭蛋")
+        self.sleep(0.85)
+
     def free_draw(self, attempted):
         # 双按钮的左右列和单按钮的中央列，三行信息必须来自同一列。
         for x in (808, 1080, 944):
@@ -67,11 +80,10 @@ class DailyDrawTask(LotteryMixin, BattleTask):
         self.precise_click(button.x + button.width // 2, button.y + button.height // 2)
         self.require(self.in_lottery, "未进入普通扭蛋", 30)
         index = 1
+        attempted = set()
         while True:
-            # 同一池内避免重复点击已取消或尚未刷新的按钮。
-            attempted = set()
             self.log_info(f"检查普通扭蛋第 {index} 个卡池")
-            while draw := self.free_draw(attempted):
+            if draw := self.free_draw(attempted):
                 x, count = draw
                 attempted.add((x, count))
                 self.tap(x, 440)
@@ -86,6 +98,12 @@ class DailyDrawTask(LotteryMixin, BattleTask):
                 else:
                     self.log_info("无法确认免费抽卡，已取消")
                 self.require(self.in_lottery, "未返回普通扭蛋", 30)
+                if state == "confirmed":
+                    # 抽完可能跳到末池，切换分类后从第一池重新检查。
+                    self.reset_lottery()
+                    index = 1
+                    attempted.clear()
+                continue
 
             before = self.card()
             for attempt in (1, 2):
@@ -96,6 +114,7 @@ class DailyDrawTask(LotteryMixin, BattleTask):
                 self.log_info(f"第 {attempt} 次切换卡池，缩略图差异 {diff:.2f}")
                 if diff >= 8:
                     index += 1
+                    attempted.clear()
                     break
             else:
                 self.log_info("连续两次切换无变化，已检查到最后一个卡池")

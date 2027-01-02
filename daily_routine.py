@@ -8,7 +8,7 @@ from gift_reward import GIFT_EXPIRY, GiftRewardTask
 from home import HomeTask
 from idle_reward import IdleRewardTask
 from mission_reward import MissionRewardTask
-from title_entry import CloseGameTask, TitleEntryTask
+from title_entry import IN_DUNGEON, CloseGameTask, TitleEntryTask, in_dungeon
 from weekly_pack import WeeklyPackTask
 
 
@@ -33,12 +33,15 @@ class DailyRoutineTask(HomeTask):
         self.default_config = {name: True for name, _ in self.STEPS}
 
     def run_task(self):
+        self.info.pop("跳过原因", None)
         self.info.pop(GIFT_EXPIRY, None)
         self.info.pop(LOTTERY_RESULT, None)
         steps = [(name, cls) for name, cls in self.STEPS if self.config[name]]
         if not steps:
             self.log_info("未开启任何日常任务，跳过执行")
             return
+        if not self.config["初始化"] and in_dungeon(self):
+            return self.skip_dungeon()
         for index, (name, cls) in enumerate(steps, 1):
             self.log_info(f"一键日常 {index}/{len(steps)}：{name}")
             task = self.get_task_by_class(cls)
@@ -48,9 +51,19 @@ class DailyRoutineTask(HomeTask):
             old_info = task.info
             task.info = self.info
             try:
-                task.run_task()
+                result = task.run_task()
             finally:
                 task.info = old_info
+            if cls is TitleEntryTask and result is IN_DUNGEON:
+                return self.skip_dungeon()
         if not self.config["检查活动截止"] and (image := self.info.get(LOTTERY_RESULT)):
             self.notification(f"{LOTTERY_RESULT}：{image}", title=REMINDER_TITLE, tray=True)
         self.log_info("一键日常已完成")
+
+    def skip_dungeon(self):
+        message = "正在废域探索中，已跳过本次一键日常。请结束探索后重新执行。"
+        self.log_info(message)
+        self.info_set("跳过原因", "废域探索中")
+        if image := self.info.get(LOTTERY_RESULT):
+            message += f"\n{LOTTERY_RESULT}：{image}"
+        self.notification(message, title=REMINDER_TITLE, tray=True)
