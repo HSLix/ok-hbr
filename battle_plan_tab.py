@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QEvent, QObject, QSignalBlocker, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPainterPath, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem,
@@ -801,6 +801,40 @@ class BattlePlanTab(QWidget):
         self.team_hint.setPopupMode(QToolButton.InstantPopup)
         fields.addWidget(self.team_hint)
         fields.addStretch(1)
+        self.draft_tools = QWidget()
+        tools = QHBoxLayout(self.draft_tools)
+        tools.setContentsMargins(0, 0, 0, 0)
+        tools.setSpacing(3)
+        self.undo, self.redo = QToolButton(), QToolButton()
+        for widget, icon, title, shortcut in (
+            (self.undo, "\ue7a7", "撤销", "Ctrl+Z"), (self.redo, "\ue7a6", "重做", "Ctrl+Y")
+        ):
+            widget.setText(icon)
+            widget.setAccessibleName(title)
+            widget.setToolTip(f"{title} ({shortcut})")
+            key = QShortcut(shortcut, self)
+            key.activated.connect(widget.click)
+            widget.setFixedSize(30, 30)
+            widget.setStyleSheet("""
+                QToolButton {font-family: 'Segoe MDL2 Assets'; font-size: 16px; border: none; border-radius: 5px}
+                QToolButton:hover {background: rgba(68,146,202,35)}
+                QToolButton:disabled {color: rgba(128,144,160,100)}
+            """)
+            tools.addWidget(widget)
+        self.undo.clicked.connect(lambda: self.move_history(False))
+        self.redo.clicked.connect(lambda: self.move_history(True))
+        tools.addSpacing(6)
+        self.save = split_button("保存", lambda: self.save_draft(False), "另存为新方案", lambda: self.save_draft(True))
+        self.save.setMinimumWidth(78)
+        self.save.setToolTip("保存为正式方案，供其他任务使用")
+        self.save.setStyleSheet("""
+            QToolButton {border-radius: 5px; background: #126ca2; color: white; font-weight: 600}
+            QToolButton:hover {background: #187fb9}
+            QToolButton:disabled {background: rgba(128,144,160,50); color: palette(mid)}
+            QToolButton::menu-button {width: 22px; border-left: 1px solid rgba(128,144,160,90)}
+        """)
+        tools.addWidget(self.save)
+        fields.addWidget(self.draft_tools)
         web = button("编辑", lambda: self.web_edit(self.current))
         fields.addWidget(web)
         more = QPushButton("更多")
@@ -808,11 +842,16 @@ class BattlePlanTab(QWidget):
         self.replace = actions.addAction("从 JPG 更新", lambda: self.browse(True))
         self.export_original = actions.addAction("导出原始 JPG", self.export_jpg)
         self.copy = actions.addAction("创建副本", self.duplicate)
+        actions.addSeparator()
+        self.discard_action = actions.addAction("删除草稿", self.discard)
         self.remove = actions.addAction("删除方案", self.delete)
         more.setMenu(actions)
         fields.addWidget(more)
         root.addLayout(fields)
 
+        self.draft_status = QLabel()
+        self.draft_status.setWordWrap(True)
+        root.addWidget(self.draft_status)
         self.help_text = label()
         self.help_text.setWordWrap(True)
         root.addWidget(self.help_text)
@@ -845,15 +884,6 @@ class BattlePlanTab(QWidget):
             self.members.append((icon, member))
         root.addWidget(self.roster)
 
-        self.draft_bar = QWidget()
-        bar = QHBoxLayout(self.draft_bar)
-        bar.setContentsMargins(4, 0, 0, 0)
-        bar.addWidget(label("● 未保存草稿"), 1)
-        bar.addWidget(button("放弃", self.discard))
-        save = split_button("保存", lambda: self.save_draft(False), "另存为新方案", lambda: self.save_draft(True))
-        save.setMinimumWidth(78)
-        bar.addWidget(save)
-        root.addWidget(self.draft_bar)
         self.tabs = QTabWidget()
         self.steps = table(["回合", "前排 · 左", "前排 · 中", "前排 · 右", "确认"])
         self.steps.setItemDelegate(ActionDelegate(self.steps))
@@ -887,7 +917,7 @@ class BattlePlanTab(QWidget):
         body.addWidget(self.skills)
         self.tabs.addTab(panel, "国服技能名")
         root.addWidget(self.tabs, 1)
-        self.edit_widgets = (edit, add, web, more, self.picker, self.search, self.skills, self.draft_bar, advanced)
+        self.edit_widgets = (edit, add, web, more, self.picker, self.search, self.skills, self.draft_tools, advanced)
         self.controls = BattleControls(self)
         root.addWidget(self.controls)
         self.open_plan(next(iter(self.all_plans()), None))
@@ -981,8 +1011,7 @@ class BattlePlanTab(QWidget):
             axis = read_jpg(raw)
             name = editor.name or self.unique(axis.title[:50] or "新方案")
             team = self.all_plans().get(name, {}).get("team", 0)
-            previous = name if name in self.drafts.plans else None
-            self.drafts.save(previous, name, team, raw, self.drafts.overrides)
+            self.drafts.save_draft(name, team, raw, self.library)
         except (ValueError, OSError) as exc:
             ImportErrorDialog(editor, "网页同步", exc).exec()
             return False
@@ -998,13 +1027,36 @@ class BattlePlanTab(QWidget):
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, "导出失败", str(exc))
 
+    def move_history(self, redo):
+        name = self.current
+        editor = self.browser if self.browser and self.browser.name == name else None
+        if editor:
+            message = "切换版本将关闭当前编辑器，未同步的网页修改会丢失。继续吗？"
+            if QMessageBox.question(self, "切换草稿版本", message, QMessageBox.Yes | QMessageBox.No,
+                                    QMessageBox.No) != QMessageBox.Yes:
+                return
+        try:
+            self.drafts.move_draft(name, redo)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "切换版本失败", str(exc))
+            return
+        if editor:
+            editor.close()
+        self.open_plan(name)
+
     def discard(self):
-        if QMessageBox.question(self, "放弃修改", "删除当前草稿并恢复已保存版本？") != QMessageBox.Yes:
+        title = self.discard_action.text()
+        message = f"删除「{self.current}」的草稿和撤销历史"
+        if self.current in self.library.plans:
+            message += "并恢复正式版本"
+        if self.browser and self.browser.name == self.current:
+            message += "。当前编辑器也会关闭，未同步的修改将丢失。继续吗"
+        if QMessageBox.question(self, title, message + "？", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         try:
             self.drafts.delete(self.current)
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "放弃失败", str(exc))
+            QMessageBox.warning(self, "删除草稿失败", str(exc))
             return
         if self.browser and self.browser.name == self.current:
             self.browser.close()
@@ -1053,7 +1105,6 @@ class BattlePlanTab(QWidget):
         self.title.setText(name or "")
         self.title.setCursorPosition(0)
         draft = name in self.drafts.plans
-        self.draft_bar.setVisible(draft)
         self.team.setCurrentIndex(self.all_plans()[name]["team"] if name else 0)
         self.axis = self.raw = None
         self.refresh_binding()
@@ -1071,6 +1122,19 @@ class BattlePlanTab(QWidget):
         self.roster.setVisible(bool(self.axis))
         self.tabs.setVisible(bool(self.axis))
         self.export_original.setEnabled(bool(name))
+        plan = self.drafts.plans.get(name, {})
+        self.undo.setEnabled(bool(plan.get("undo")))
+        self.redo.setEnabled(bool(plan.get("redo")))
+        self.save.setEnabled(draft and bool(self.axis))
+        existing = name in self.library.plans
+        self.discard_action.setVisible(draft)
+        self.discard_action.setText("恢复正式版本" if existing else "删除草稿")
+        self.remove.setVisible(not draft)
+        self.draft_status.setVisible(draft)
+        if draft:
+            stamp = f" · {plan['saved']}" if plan.get("saved") else ""
+            hint = "其他任务仍使用正式版本" if existing else "保存后其他任务即可使用"
+            self.draft_status.setText(f'<span style="color:#289958">✓</span> 草稿已自动保存{stamp}　│　{hint}')
         if not self.axis:
             self.controls.reset()
             return
@@ -1196,7 +1260,7 @@ class BattlePlanTab(QWidget):
 
     def persist(self, name, raw=None, create=False, team=None):
         if name in self.drafts.plans:
-            QMessageBox.warning(self, "草稿尚未保存", "请先保存或放弃同名草稿。")
+            QMessageBox.warning(self, "草稿尚未保存", "请先保存同名草稿，或在「更多」中清除草稿。")
             self.title.setText(self.current or "")
             return False
         previous = None if create else self.current

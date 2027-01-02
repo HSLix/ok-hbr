@@ -91,6 +91,49 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(tab.library.load(tab.current), jpg(other=True))
         self.assertFalse(tab.drafts.plans)
 
+    def test_draft_history_shortcuts_and_restart(self):
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        tab = self.tab
+        editor = SimpleNamespace(name=tab.current)
+        original = tab.raw
+        changed = jpg(other=True)
+        self.assertFalse(tab.save.isEnabled())
+        tab.sync_draft(editor, changed)
+        tab.sync_draft(editor, changed)
+        tab.show()
+        tab.activateWindow()
+        self.app.processEvents()
+        self.assertTrue(tab.undo.isEnabled())
+        self.assertFalse(tab.redo.isEnabled())
+        self.app.sendEvent(tab, QKeyEvent(QEvent.KeyPress, Qt.Key_Z, Qt.ControlModifier))
+        self.assertEqual(tab.raw, original)
+        self.assertFalse(tab.undo.isEnabled())
+        tab.drafts = Library(tab.drafts.directory)
+        tab.open_plan(editor.name)
+        self.assertTrue(tab.redo.isEnabled())
+        self.app.sendEvent(tab, QKeyEvent(QEvent.KeyPress, Qt.Key_Y, Qt.ControlModifier))
+        self.assertEqual(tab.raw, changed)
+        tab.undo.click()
+        tab.sync_draft(editor, jpg(reverse=True))
+        self.assertFalse(tab.redo.isEnabled())
+        self.assertEqual(tab.library.load(editor.name), original)
+        self.assertEqual(len(list(tab.drafts.directory.glob("*.jpg"))), 2)
+
+    def test_history_limit_and_shared_files(self):
+        tab = self.tab
+        drafts = tab.drafts
+        for i in range(13):
+            drafts.save_draft("A", 0, jpg(axleName=str(i)), tab.library)
+        drafts.save_draft("B", 0, jpg(axleName="2"), tab.library)
+        self.assertEqual(len(list(drafts.directory.glob("*.jpg"))), 11)
+        for _ in range(10):
+            drafts.move_draft("A")
+        self.assertEqual(drafts.load("A"), drafts.load("B"))
+        drafts.delete("A")
+        self.assertEqual(drafts.load("B"), jpg(axleName="2"))
+        self.assertEqual(len(list(drafts.directory.glob("*.jpg"))), 1)
+
     def test_new_draft_and_discard(self):
         tab = self.tab
         editor = SimpleNamespace(name=None)

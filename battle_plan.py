@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, replace
+from datetime import datetime
 from functools import cache
 from io import BytesIO
 from pathlib import Path
@@ -454,6 +455,17 @@ class Library:
                 while title != name and (title in data["plans"] or title in self.plans):
                     title += " 副本"
                 self.plans[title] = {"team": plan["team"], "jpg": key}
+                if "undo" in plan:
+                    for side in ("undo", "redo"):
+                        stack = plan.get(side)
+                        if not isinstance(stack, list) or len(stack) > 10:
+                            raise ValueError("草稿历史格式异常")
+                        for digest in stack:
+                            self.source(digest)
+                        self.plans[title][side] = stack
+                    saved = plan.get("saved", "")
+                    if re.fullmatch(r"\d\d:\d\d", str(saved)):
+                        self.plans[title]["saved"] = saved
         for values in self.overrides.values():
             if not isinstance(values, dict) or not all(isinstance(v, str) for v in values.values()):
                 raise ValueError("技能名纠错数据无效")
@@ -488,6 +500,37 @@ class Library:
             del plans[previous]
         plans[name] = {"team": team, "jpg": key}
         self._commit(plans, overrides, files)
+
+    def save_draft(self, name, team, raw, library):
+        """历史和当前版本共用 JPG，随草稿索引一起原子更新。"""
+        current = self.plans.get(name)
+        key = hashlib.sha256(raw).hexdigest()
+        if current and current["jpg"] == key and self.source(key).exists():
+            return
+        read_jpg(raw)
+        files = {key: raw}
+        undo = []
+        if current and self.source(current["jpg"]).exists():
+            undo = [*current.get("undo", []), current["jpg"]][-10:]
+        elif name in library.plans and library.source(library.plans[name]["jpg"]).exists():
+            base = library.plans[name]["jpg"]
+            if base != key:
+                files[base] = library.load(name)
+                undo.append(base)
+        self._write_draft(name, team, key, undo, [], files)
+
+    def move_draft(self, name, redo=False):
+        plan = self.plans[name]
+        undo, forward = plan["undo"].copy(), plan["redo"].copy()
+        source, target = (forward, undo) if redo else (undo, forward)
+        key = source.pop()
+        read_jpg(self.source(key).read_bytes())
+        target.append(plan["jpg"])
+        self._write_draft(name, plan["team"], key, undo, forward, {})
+
+    def _write_draft(self, name, team, key, undo, redo, files):
+        plan = dict(team=team, jpg=key, undo=undo, redo=redo, saved=datetime.now().strftime("%H:%M"))
+        self._commit(self.plans | {name: plan}, self.overrides, files)
 
     def delete(self, name):
         plans = self.plans.copy()
@@ -539,7 +582,8 @@ class Library:
         atomic_write(self.index, data)
 
         def used(items):
-            return {plan["jpg"] for plan in items.values()}
+            return {key for plan in items.values()
+                    for key in (plan["jpg"], *plan.get("undo", []), *plan.get("redo", []))}
 
         unused = used(self.plans) - used(plans)
         self.original, self.plans, self.overrides = data, plans, overrides
