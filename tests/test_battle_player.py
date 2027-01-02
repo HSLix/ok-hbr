@@ -239,19 +239,79 @@ class PlayerTests(unittest.TestCase):
         player.choose(1, "角色", "技能甲")
         self.assertEqual(task.precise_click.call_args_list, [call(440, 165), call(440, 167)])
 
+    @staticmethod
+    def poll_frames(fn, **kwargs):
+        for _ in range(4):
+            if result := fn():
+                return result
+        return False
+
     def test_od_timing_and_bonus(self):
+        self.task.wait_until.side_effect = self.poll_frames
+        self.p.menu.side_effect = [True, False]
+        self.p.start_visible = Mock(side_effect=[False, False])
+        self.p.od_panel = Mock(side_effect=[False, True, True])
         for after in (True, False):
             axis = axis_with_od(after)
             first, bonus = compile_axis(axis, {})
             self.assertEqual(first.step.od_label, "后置OD3" if after else "前置OD3")
             self.assertIsNone(bonus.step.start_od)
             self.assertEqual(first.swaps, ((2, 1),) if after else ())
-            self.task.text_at.side_effect = ["取消", "BONUS1/3"]
+            self.task.text_at.side_effect = ["BONUS1/3"]
             self.p.key.reset_mock()
             self.p.play([first])
             expected = [call(2), call(1, .55), call("enter", .15)] if after else []
             self.assertEqual(self.p.key.call_args_list, expected + [call("o"), call(3)])
             self.assertEqual(self.task.wait_until.call_args.kwargs["time_out"], 120)
+
+    def test_post_od_stops_on_ignored_enter_or_single_ocr_miss(self):
+        first, _ = compile_axis(axis_with_od(True), {})
+        self.task.wait_until.side_effect = self.poll_frames
+        self.p.start_visible = Mock(side_effect=[True, False, True, True])
+        self.p.overdrive = Mock()
+        with self.assertRaisesRegex(BattleError, "停止后置 OD"):
+            self.p.play([first])
+        self.p.overdrive.assert_not_called()
+        self.assertEqual(self.p.key.call_args_list[-1], call("enter", .15))
+
+    @patch("battle_player.monotonic", side_effect=[0, 1.9, 2, 2])
+    def test_post_od_retries_enter_during_form_change(self, clock):
+        first, _ = compile_axis(axis_with_od(True), {})
+        self.task.wait_until.side_effect = self.poll_frames
+        self.p.menu.side_effect = [True, False, False]
+        self.p.od_panel = Mock(return_value=False)
+        self.p.start_visible = Mock(side_effect=[True, True, False, False])
+        self.p.overdrive = Mock(return_value=True)
+        self.assertTrue(self.p.play([first]))
+        self.assertEqual(self.p.key.call_args_list[-2:], [call("enter", .15)] * 2)
+        self.assertEqual(self.p.start_visible.call_count, 4)
+        self.p.overdrive.assert_called_once_with(3, after_action=True)
+
+    @patch("battle_player.monotonic")
+    def test_post_od_limits_retries_to_three_at_two_second_intervals(self, clock):
+        self.p.start_visible = Mock(return_value=True)
+        self.p.od_panel = self.p.menu = Mock(return_value=False)
+        clock.return_value = 0
+
+        def poll(check, time_out, **kwargs):
+            self.assertGreater(time_out, 6)
+            for second in range(1, time_out):
+                clock.return_value = second
+                self.assertFalse(check())
+                self.assertEqual(self.p.key.call_count, min(second // 2, 3))
+            return False
+
+        self.task.wait_until.side_effect = poll
+        with self.assertRaisesRegex(BattleError, "停止后置 OD"):
+            self.p.confirm_action_for_od()
+        self.assertEqual(self.p.key.call_args_list, [call("enter", .15)] * 3)
+
+    def test_post_od_rejects_overlay(self):
+        self.task.wait_until.side_effect = self.poll_frames
+        self.p.start_visible = Mock(return_value=False)
+        self.p.od_panel = Mock(return_value=True)
+        with self.assertRaisesRegex(BattleError, "面板遮挡"):
+            self.p.confirm_action_for_od()
 
     def test_swaps_follow_current_order_and_partial_rows(self):
         def row(roles):

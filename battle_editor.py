@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QWidget, QMessageBox, QVBoxLayout, QHBoxLayout,
                                QPushButton, QLabel, QFileDialog, QComboBox, QListView, QMenu, QSizePolicy,
                                QDialog, QDialogButtonBox)
 
-from battle_plan import atomic_write
+from battle_plan import atomic_write, display_name, style_character
 
 AXLE_URL = "https://hbr-axletool.pages.dev/"
 INSTALL_URL = "https://developer.microsoft.com/microsoft-edge/webview2/#download"
@@ -25,6 +25,31 @@ LANGUAGES = {
 SITE_LANGUAGE = """JSON.parse(localStorage.getItem('hbr-v2-setting') || '{}').lang"""
 DOWNLOAD = """[...document.querySelectorAll('button')].find(
     b=>b.innerText.trim()==='Download JPG')"""
+
+# 在网页生成预览和 JPG 之前清理，保证编辑器、图片和内嵌排轴一致。
+CLEAR_UNASSIGNED = """(() => {
+    const stores = document.querySelector('#app')?.__vue_app__?.config.globalProperties.$pinia?._s
+    const axle = stores?.get('hbr-v2-axle')
+    if (!Array.isArray(axle?.items)) return null
+    const removed = []
+    axle.items.forEach((item, block) => {
+        if (item.kind !== 'turn') return
+        item.phases.forEach((phase, step) => {
+            for (const side of ['front', 'back']) {
+                const cells = phase[side] ?? []
+                cells.forEach((cell, pos) => {
+                    if (!cell?.styleId) return
+                    const skill = cell.skillId
+                    if (skill != null && (typeof skill !== 'string' || skill.trim())) return
+                    removed.push([block + 1, step + 1, side, pos + 1, cell.styleId])
+                    Object.assign(cell, {teamId: null, styleId: null, activeFormId: null,
+                                         skillId: null, target: null, is1Damage: false})
+                })
+            }
+        })
+    })
+    return removed
+})()"""
 
 
 def runtime(parent):
@@ -294,6 +319,16 @@ class BattleEditor(QWidget):
         yield from self.wait(lambda: self.loaded is not None, "网站加载超时", 60)
         if not self.loaded:
             raise RuntimeError("网站加载失败")
+        forms = Path(__file__).with_name("battle_forms.js").read_text("utf-8")
+        yield from self.js(f"""(() => {{
+            window.__hbrForms = null;
+            ({forms})().then(() => window.__hbrForms = true,
+                             err => window.__hbrForms = String(err));
+        }})()""")
+        yield from self.poll_js("window.__hbrForms !== null", "初始化多形态技能超时")
+        forms_status = yield from self.js("window.__hbrForms")
+        if forms_status is not True:
+            QMessageBox.warning(self, "网页编辑器", f"多形态技能未合并，请使用头像上的切换按钮。\n{forms_status}")
         # 只在进入页面时收起，用户展开后切换语言、同步都保持原状。
         yield from self.js("""document.querySelector(
             'button[aria-label="Toggle Axle List"] .i-lucide-panel-left-close'
@@ -403,6 +438,25 @@ class BattleEditor(QWidget):
                 self.view.execute_script_async("window.__hbrExport?.stop(); delete window.__hbrExport")
 
     def export(self, sync):
+        if sync:
+            if self.tab.controls.task:
+                self.status.setText("请在本次战斗执行结束后同步")
+                return
+            removed = yield from self.js(CLEAR_UNASSIGNED)
+            if removed is None:
+                raise RuntimeError("无法读取网页排轴，请刷新后再同步")
+            if removed:
+                lines = [f"第 {block} 块第 {step} 步 · {'前排' if side == 'front' else '后排'}"
+                         f" {pos} 号位 · {display_name(style_character(style))}"
+                         for block, step, side, pos, style in removed]
+                self.timer.stop()
+                QMessageBox.information(self, "没有指派技能",
+                    f"以下 {len(lines)} 处没有指派技能，已自动去除人物安排，队伍成员不变。\n\n"
+                    + "\n".join(lines[:10]) + ("\n…" if len(lines) > 10 else ""))
+                self.timer.start()
+                if (yield from self.js("!!" + DOWNLOAD)):
+                    yield from self.js("""document.querySelector('button[aria-label="Close"]')?.click()""")
+                    yield from self.poll_js(f"!({DOWNLOAD})", "请关闭旧预览后重新同步")
         self.status.setText("正在生成 JPG…")
         if not (yield from self.js("!!" + DOWNLOAD)):
             yield from self.js("""document.querySelector('button[title="Preview & Export Table"]')?.click()""")

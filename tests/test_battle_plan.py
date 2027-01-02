@@ -63,8 +63,9 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(expected[1].skills[0][-1], "")
         self.assertEqual(rounds[1].swaps, expected[1].swaps)
         self.assertEqual(rounds[2:], expected[2:])
-        with self.assertRaisesRegex(ValueError, "切换形态"):
-            compile_axis(modified(form="切换"), {})
+        with_form = compile_axis(modified(form="009-2"), {})
+        self.assertEqual(with_form[1].skills, rounds[1].skills)
+        self.assertEqual(with_form[1].swaps, rounds[1].swaps)
 
     def test_preview_warning_interactions(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

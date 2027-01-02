@@ -1,5 +1,8 @@
 """V2 导入只依赖原图的数据结构，不依赖本机下载目录。"""
+import json
 import os
+import shutil
+import subprocess
 import unittest
 
 from battle_plan import AxisImportError, parse_axis
@@ -22,6 +25,45 @@ def axis(*blocks, styles=STYLES):
 
 
 class V2Tests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "需要 Node.js 执行网页同步脚本")
+    def test_sync_clears_only_unassigned_slots(self):
+        from battle_editor import CLEAR_UNASSIGNED
+        action = phase()
+        action["front"] = [
+            dict(teamId=1, styleId=STYLES[5], skillId=None, activeFormId="form",
+                 target="cancer-left", is1Damage=True),
+            dict(teamId=1, styleId=STYLES[1], skillId="common:cmd:normal_attack"),
+            dict(teamId=1, styleId=STYLES[3], skillId=STYLES[3] + ":cmd0")]
+        action["back"] = [{}, dict(teamId=1, styleId=STYLES[4], skillId="  "), {}]
+        script = """
+            const phase = %s
+            const axle = {items: [{kind: 'turn', phases: [phase]}]}
+            const $pinia = {_s: new Map([['hbr-v2-axle', axle]])}
+            const document = {querySelector: () => ({__vue_app__: {config: {globalProperties: {$pinia}}}})}
+            const clean = () => %s
+            console.log(JSON.stringify([clean(), clean(), phase]))
+        """ % (json.dumps(action), CLEAR_UNASSIGNED)
+        removed, again, result = json.loads(subprocess.check_output(["node", "-e", script]))
+        self.assertEqual(removed, [[1, 1, "front", 1, STYLES[5]], [1, 1, "back", 2, STYLES[4]]])
+        self.assertEqual(again, [])
+        self.assertFalse(any(result["front"][0].values()))
+        self.assertEqual(result["front"][1:], action["front"][1:])
+        row, = compile_axis(axis([result]), {})
+        self.assertEqual(row.swaps, ((4, 3),))
+        self.assertEqual([s[2] for s in row.skills], ["普通攻击", "指挥行动"])
+
+    def test_karen_forms_follow_skills(self):
+        style = "31A:Karen_Asakura:009"
+        actions = [phase(), phase()]
+        for i, action in enumerate(actions):
+            action["front"][2].update(styleId=style, skillId=f"{style}:s{i}", activeFormId=f"009-{i+1}")
+        plan = axis([actions[0]], [actions[1]], styles=[*STYLES[:2], style, *STYLES[3:]])
+        self.assertEqual([s.moves[2].form for s in plan.steps], ["009-1", "009-2"])
+        rows = compile_axis(plan, {})
+        self.assertEqual(rows[0].skills, ((3, "朝仓可怜", "对称·启示", ""),))
+        self.assertEqual(rows[1].skills, ((3, "朝仓可怜", "暗夜的杀戮之刃", ""),))
+        self.assertFalse(any(r.swaps for r in rows))
+
     def test_cavalry_before_bonus_skills_without_moving_caster(self):
         style = "31C:Ivar_Bon_Yamawaki:008"
         state = dict(teamId=1, styleId=style, stateId=style + ":st0")

@@ -194,6 +194,36 @@ class EditorTests(unittest.TestCase):
         finally:
             editor.close()
 
+    def test_sync_notifies_before_generating_draft(self):
+        from battle_editor import BattleEditor, CLEAR_UNASSIGNED
+        editor = Mock()
+        editor.name = "同步测试"
+        editor.tab.controls.task = None
+        removed = [[2, 3, "front", 1, "31A:Karen_Asakura:009"]]
+        results = iter([removed, False, False, None, None])
+
+        def js(script):
+            if script == CLEAR_UNASSIGNED:
+                yield "cleanup"
+            return next(results)
+
+        def capture():
+            yield "capture"
+            return b"clean"
+
+        editor.js = js
+        editor.poll_js.side_effect = lambda *args: iter(())
+        editor.capture_jpg = capture
+        with patch.object(QMessageBox, "information") as notice:
+            operation = BattleEditor.export(editor, True)
+            self.assertEqual(next(operation), "cleanup")
+            self.assertEqual(next(operation), "capture")
+            text = notice.call_args.args[2]
+            for value in ("第 2 块第 3 步", "前排 1 号位", "朝仓可怜", "没有指派技能", "自动去除人物安排"):
+                self.assertIn(value, text)
+            self.assertEqual(list(operation), [])
+        editor.tab.sync_draft.assert_called_once_with(editor, b"clean")
+
     def test_export_preserves_exif_and_checks_truncated_data(self):
         from battle_editor import AXLE_URL, BattleEditor
 

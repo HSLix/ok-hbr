@@ -27,13 +27,7 @@ TARGET_HINT = ("双敌选左、右，三敌选左、中、右。队友按换位�
 
 def compatibility(axis):
     targets = sum(bool(m.target) for s in axis.steps for m in s.moves)
-    forms = [str(i) for i, s in enumerate(axis.steps, 1) if any(m.form for m in s.moves)]
-    lines = []
-    if forms:
-        lines.append(f"第 {'、'.join(forms)} 行包含切换形态，方案无法执行。")
-    if targets:
-        lines.append(f"共 {targets} 处指定目标。{TARGET_HINT}")
-    return "\n".join(lines)
+    return f"共 {targets} 处指定目标。{TARGET_HINT}" if targets else ""
 
 
 def label(text=""):
@@ -1326,13 +1320,11 @@ class BattlePlanTab(QWidget):
             cells = []
             for m in s.moves:
                 text = "—"
-                if m.skill or m.target or m.form:
+                if m.skill or m.target:
                     skill = skill_name(m.role, m.skill, self.library.overrides) if m.skill else "—"
                     text = display_name(m.role) + "\n" + skill
                 if m.target:
                     text += "\n指定目标 · " + display_name(m.target)
-                if m.form:
-                    text += "\n不支持切换形态，方案无法执行。"
                 cells.append(text)
             confirm = "Enter" if s.enter else "—"
             if s.cavalry:
@@ -1353,10 +1345,9 @@ class BattlePlanTab(QWidget):
                         tip = f"{heading}\n本块在此步之前开启的 OD 为前置，之后开启的为后置。追加回合不改变分界。"
                 elif 1 <= j <= 3:
                     move = s.moves[j - 1]
-                    if move.target or move.form:
+                    if move.target:
                         item.setData(WARNING_ROLE, True)
-                        if move.target:
-                            tip += "\n" + TARGET_HINT
+                        tip += "\n" + TARGET_HINT
                 elif j == 4 and s.enter and s.start_od:
                     item.setData(Qt.UserRole, s.start_od)
                 item.setToolTip(tip)

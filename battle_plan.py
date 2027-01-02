@@ -189,6 +189,10 @@ def _v2_ids():
     return json.loads(Path(__file__).with_name("battle_v2_ids.json").read_text("utf-8"))
 
 
+def style_character(style):
+    return _v2_ids().get(style.rpartition(":")[0], style or "缺少角色")
+
+
 _EMPTY = Move("", "", "", None)
 _GHOST = "Command:STezuka:001:st0"
 _CAVALRY = "31C:Ivar_Bon_Yamawaki:008:st0"
@@ -221,8 +225,6 @@ def _v2_actions(phase, tab, roles):
         role = roles[style]
         if any(m.role == role for m in moves):
             raise ValueError(f"{pos} 号位角色 {role} 重复")
-        if cell.get("activeFormId"):
-            raise ValueError(f"{pos} 号位暂不支持切换形态")
         char = style.rsplit(":", 1)[0]
         owner, _, code = skill.rpartition(":")
         if not skill:
@@ -235,7 +237,7 @@ def _v2_actions(phase, tab, roles):
             raise ValueError(f"{pos} 号位 {role} 的技能 ID 未知或不匹配：{skill}")
         if target and target not in ENEMIES and target not in {s.rsplit(":", 1)[0] for s in roles}:
             raise ValueError(f"{pos} 号位目标无法识别：{target}")
-        moves.append(Move(role, ids[skill], ENEMIES.get(target, ids.get(target, "")), None))
+        moves.append(Move(role, ids[skill], ENEMIES.get(target, ids.get(target, "")), cell.get("activeFormId")))
 
     specials = []
     seen = set()
@@ -295,7 +297,7 @@ def phase_preview(phase):
                 continue
             style, skill = str(cell.get("styleId") or ""), str(cell.get("skillId") or "")
             if style or skill:
-                role = ids.get(style.rpartition(":")[0], style or "缺少角色")
+                role = style_character(style)
                 skill_text = ids.get(skill, skill or "缺少技能")
                 cells[i] = display_name(role) + "\n" + skill_name(role, skill_text, {})
     return ["\n".join(labels), *cells]
@@ -338,7 +340,7 @@ def _v2_block(phases, tab, roles, label, errors, *, last):
                     raise ValueError(f"OD 顺序错误，收到 {od}，{expected}")
                 if bonus == 1:
                     if normal:
-                        # 后置必须在上一行动 Enter 后立即按 O，包括中间有追加回合的情况。
+                        # 后置绑定上一行动，确认行动开始后开 OD，包括中间有追加回合的情况。
                         steps[-1] = replace(steps[-1], start_od=level)
                     else:
                         steps.append(Step(label, f"OD{level}", (_EMPTY,) * 3, False, level, source=where))

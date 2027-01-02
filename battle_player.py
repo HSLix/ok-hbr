@@ -1,6 +1,7 @@
 """把单队排轴转换为前排换位、技能和回合确认。"""
 import re
 from dataclasses import dataclass
+from time import monotonic
 
 import cv2
 import numpy as np
@@ -8,6 +9,8 @@ import numpy as np
 from battle_plan import ENEMIES, DEFAULT_PAIRS, Step, clean_skill as clean, display_name, names, skill_name, skill_partners
 
 ACTION_TIMEOUT = 120
+POST_OD_RETRY_INTERVAL = 2
+POST_OD_RETRIES = 3
 SPECIAL_ACTION_DELAY = 3
 CAVALRY = ("魔界骑兵起动", "魔界骑兵启动")
 ELEMENTS = frozenset("火冰雷光暗")
@@ -51,8 +54,6 @@ def compile_axis(axis, overrides):
         for dest, move in enumerate(step.moves):
             if not move.role:
                 continue
-            if move.form:
-                raise ValueError(f"第 {i} 行尚不支持切换形态")
             src = order.index(move.role)
             if src != dest:
                 swaps.append((src + 1, dest + 1))
@@ -136,9 +137,43 @@ class BattlePlayer:
         if not self.t.wait_until(condition, time_out=timeout, settle_time=0):
             raise BattleError(message)
 
+    def start_visible(self):
+        return "开始行动" in self.t.text_at(1090, 550, 1260, 630)
+
     def ready(self):
-        return ("开始行动" in self.t.text_at(1090, 550, 1260, 630)
-                and not self.od_panel())
+        return self.start_visible() and not self.od_panel()
+
+    def confirm_action_for_od(self):
+        # 换形态可能吞掉 Enter。只在按钮一直可见时补按，避免跨回合误操作。
+        retry_at = monotonic() + POST_OD_RETRY_INTERVAL
+        retries = 0
+        missing = False
+
+        def started():
+            nonlocal retry_at, retries, missing
+            visible = self.start_visible()
+            if not visible:
+                retry_at = None
+                if missing:
+                    if self.od_panel() or self.menu():
+                        raise BattleError("面板遮挡，无法确认行动已开始，停止后置 OD")
+                    return True
+                missing = True
+                self.t.sleep(.12)
+            else:
+                missing = False
+                if retry_at is not None and retries < POST_OD_RETRIES and monotonic() >= retry_at:
+                    if self.od_panel() or self.menu():
+                        raise BattleError("面板遮挡，无法重试开始行动，停止后置 OD")
+                    retries += 1
+                    self.t.log_info(f"开始行动按钮仍可见，重试开始行动 {retries}/{POST_OD_RETRIES}")
+                    self.key("enter", .15)
+                    retry_at = monotonic() + POST_OD_RETRY_INTERVAL
+            return False
+
+        self.wait(started, "未确认行动已开始，停止后置 OD",
+                  timeout=(POST_OD_RETRIES + 1) * POST_OD_RETRY_INTERVAL + 2)
+        self.t.log_info("已确认开始行动按钮连续消失，执行后置 OD")
 
     def await_action(self, condition, message):
         def state():
@@ -529,15 +564,15 @@ class BattlePlayer:
             self.t.executor.next_frame(time_out=2)
         raise BattleError("未确认退出超频或技能面板，停止切换 AUTO")
 
-    def overdrive(self, level):
+    def overdrive(self, level, *, after_action=False):
         try:
-            return self.perform_overdrive(level)
+            return self.perform_overdrive(level, after_action=after_action)
         except BattleError:
             if self.od_panel():
                 self.close_overlays()
             raise
 
-    def perform_overdrive(self, level):
+    def perform_overdrive(self, level, *, after_action=False):
         retry = getattr(type(self.t), "retry_transition", None)
 
         def open_panel(_=None):
@@ -571,7 +606,7 @@ class BattlePlayer:
         if not retry or not self.od_panel():
             open_panel()
         opened = self.od_panel
-        if retry:
+        if retry and not after_action:
             opened = retry(opened, lambda: self.ready() and not self.menu(),
                            open_panel)
         if not self.await_action(opened, "未出现超频等级选择"):
@@ -619,9 +654,11 @@ class BattlePlayer:
                 report(index, "正在开始行动")
                 self.wait(self.ready, "无法确认开始行动")
                 self.key("enter", .15)
+                if s.start_od:
+                    self.confirm_action_for_od()
             if s.start_od:
                 report(index, f"开启 OD{s.start_od}")
-                if not self.overdrive(s.start_od):
+                if not self.overdrive(s.start_od, after_action=s.enter):
                     return False
             elif s.enter:
                 self.wait(lambda: not self.ready(), "开始行动未生效")

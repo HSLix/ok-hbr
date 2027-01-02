@@ -194,7 +194,7 @@ class BattleControls(QWidget):
         draft = self.tab.current in self.tab.drafts.plans
         for widget in (self.tab.title, self.tab.team, self.tab.replace, self.tab.remove):
             widget.setEnabled(not busy and not draft)
-        self.action.setEnabled(busy or not any(m.form for s in self.tab.axis.steps for m in s.moves))
+        self.action.setEnabled(True)
         self.action.setText("■ 停止执行" if busy else ("▶ 试跑" if draft else "▶ 执行"))
         color = "#b44c3e" if busy else "#126ca2"
         self.action.setStyleSheet(f"QPushButton:enabled{{background:{color};color:white;font-weight:600}}")
